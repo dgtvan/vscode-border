@@ -718,10 +718,16 @@ pin one assistant to a window, give each account a VS Code profile
 ```
 
 VS Code remembers which profile each folder was last opened with, which is
-also what lets this app recognize a window it did not open. That record holds
-one profile per folder, so the same folder cannot be open under two accounts
-at once: opening it as the second account re-points the folder, and the next
-window VS Code opens for it by itself runs that account. The app warns when a
+part of what lets this app recognize a window it did not open: for such a
+window the account is the one whose live Claude IDE lock names the folder --
+Claude Code's own record of the account folder it runs out of there -- and
+the folder's VS Code profile when no lock names it, or when the folder is
+associated with a Codex account.
+
+That record holds one profile per folder, so the same folder cannot be open
+under two accounts at once: opening it as the second account re-points the
+folder, and the next window VS Code opens for it by itself gets that
+profile's extensions and terminal environment. The app warns when a
 window's folder is pinned to an account other than the one the window is
 running, and **Reopen As** pins it back.
 

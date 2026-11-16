@@ -6,6 +6,7 @@ rules and `TEMPLATE.md` for the format.
 
 Newest first:
 
+- [2026-11-15 A window opened by VS Code was shown as the first Claude account while Claude in it ran the second](2026-11-15-folder-vscode-profile-outranked-the-live-lock.md)
 - [2026-11-04 A running Codex turn showed as Waiting, because a live rollout's last-write time isn't maintained](2026-11-04-codex-running-turn-read-as-waiting.md)
 - [2026-11-04 A window VS Code opened itself ran, and was shown as, a different assistant account](2026-11-04-window-opened-by-vscode-runs-another-account.md)
 - [2026-11-03 A one-off network blip warned that Claude usage couldn't be read](2026-11-03-usage-warn-on-transient-network-blip.md)

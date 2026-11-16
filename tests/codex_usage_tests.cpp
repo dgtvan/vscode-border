@@ -662,6 +662,46 @@ void VSCodeProfileTests() {
           "an account with no VS Code profile launches without --profile");
     g_config.profiles = saved;
 }
+
+// Which evidence decides an externally-opened window's account (see
+// ProfileFromExternalEvidence and
+// bugs/2026-11-15-folder-vscode-profile-outranked-the-live-lock.md).
+void ExternalEvidenceTests() {
+    std::vector<Profile> saved = g_config.profiles;
+    Profile first;
+    first.type = ProfileType::Claude;
+    first.name = L"first";
+    first.configDir = L"C:\\accounts\\claude-one";
+    first.vscodeProfile = L"vs-one";
+    first.slot = 1;
+    Profile second = first;
+    second.name = L"second";
+    second.configDir = L"C:\\accounts\\claude-two";
+    second.vscodeProfile = L"vs-two";
+    second.slot = 2;
+    Profile codex;
+    codex.type = ProfileType::Codex;
+    codex.name = L"codex";
+    codex.configDir = L"C:\\accounts\\codex";
+    codex.vscodeProfile = L"vs-codex";
+    codex.slot = 3;
+    g_config.profiles = {first, second, codex};
+    std::wstring firstId = ProfileId(first), secondId = ProfileId(second), codexId = ProfileId(codex);
+
+    Check(ProfileFromExternalEvidence(secondId, L"vs-one") == secondId,
+          "a live Claude lock outranks the folder's VS Code profile when both name Claude accounts");
+    Check(ProfileFromExternalEvidence(secondId, L"") == secondId,
+          "a live lock decides when the folder has no VS Code profile");
+    Check(ProfileFromExternalEvidence(secondId, L"vs-unclaimed") == secondId,
+          "a VS Code profile no account claims leaves the lock deciding");
+    Check(ProfileFromExternalEvidence(L"", L"vs-one") == firstId,
+          "the folder's VS Code profile decides when no lock names the folder");
+    Check(ProfileFromExternalEvidence(firstId, L"vs-codex") == codexId,
+          "a Codex folder keeps its account even though the Claude extension left a lock");
+    Check(ProfileFromExternalEvidence(L"", L"vs-codex") == codexId, "a Codex folder resolves from its profile alone");
+    Check(ProfileFromExternalEvidence(L"", L"").empty(), "no evidence leaves the account unknown");
+    g_config.profiles = saved;
+}
 } // namespace
 
 int wmain(int argc, wchar_t** argv) {
@@ -679,6 +719,7 @@ int wmain(int argc, wchar_t** argv) {
     ClientTests(dir, dir + L"\\codex_usage_tests.exe");
     CodexStatusTests(dir);
     VSCodeProfileTests();
+    ExternalEvidenceTests();
     auto icon = RenderProfileIcon(L"Example", L"", kProfileIconSize);
     Check(icon.size() == kProfileIconSize * kProfileIconSize &&
           std::any_of(icon.begin(), icon.end(), [](UINT32 pixel) { return pixel != 0; }), "shared profile badge rendering");

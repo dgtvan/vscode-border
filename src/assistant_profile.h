@@ -17,6 +17,14 @@ HBITMAP GetProfileMenuBitmap(const std::wstring& id);
 // App assignments win; external Claude windows can be inferred from live IDE locks.
 // External Codex windows with an unknown account remain unknown.
 bool ProfileOfWindow(HWND target, const std::wstring& path, const std::wstring& folderName, std::wstring& profile);
+
+// Which account a window this app did not launch runs, from the only two
+// kinds of evidence there are about it: `lockProfile`, the account whose
+// live Claude IDE lock names the window's folder (the newest one, empty when
+// none does), and `vscodeProfileName`, the VS Code profile the folder is
+// associated with (see vscode_profiles.h). Empty when neither says anything.
+// Exposed for tests; ProfileOfWindow is what gathers the evidence.
+std::wstring ProfileFromExternalEvidence(const std::wstring& lockProfile, const std::wstring& vscodeProfileName);
 std::wstring ProfileEnvironment(const std::wstring& id);
 
 // `<VAR>=<account folder>` for the one environment variable that points this

@@ -160,10 +160,11 @@ const Profile* ProfileForVSCodeProfile(const std::wstring& name) {
 }
 
 // Says so once when a folder's VS Code profile names a different account
-// than the window is running: the window itself is right (this app set its
-// environment when it launched it), but the folder is pinned elsewhere, so
-// the next window VS Code opens for it by itself will run that other
-// account. Flipping it back is one "Reopen As".
+// than the window is running: the window is right (this app set its
+// environment when it launched it, or its live IDE lock says so), but the
+// folder is pinned elsewhere, so that profile's extensions and terminal
+// environment -- what `claude` in the window's terminal picks up -- are the
+// other account's. Flipping it back is one "Reopen As".
 void WarnIfVSCodeProfileDisagrees(const std::wstring& folder, const std::wstring& running) {
     static std::map<std::wstring, std::wstring> warned; // folder -> the pairing already reported
     const Profile* associated = ProfileForVSCodeProfile(VSCodeProfileForFolder(folder));
@@ -174,8 +175,9 @@ void WarnIfVSCodeProfileDisagrees(const std::wstring& folder, const std::wstring
     auto it = warned.find(folder);
     if (it != warned.end() && it->second == pairing) return;
     warned[folder] = pairing;
-    LogWarn(L"claude_profile: [%ls] is open as profile [%ls], but VS Code has the folder on profile [%ls] -- a "
-            L"window VS Code opens for it by itself will run [%ls]; reopen it as [%ls] to pin it back",
+    LogWarn(L"claude_profile: [%ls] runs account [%ls], but VS Code has the folder on profile [%ls], which is "
+            L"[%ls]'s -- that profile's extensions and terminal environment follow it, and a window VS Code opens "
+            L"for the folder by itself inherits it; reopen it as [%ls] to pin the folder back",
             folder.c_str(), ProfileName(running).c_str(), associated->vscodeProfile.c_str(),
             ProfileName(associatedId).c_str(), ProfileName(running).c_str());
 }
@@ -341,22 +343,39 @@ HBITMAP GetProfileMenuBitmap(const std::wstring& id) {
     return bmp;
 }
 
+std::wstring ProfileFromExternalEvidence(const std::wstring& lockProfile, const std::wstring& vscodeProfileName) {
+    const Profile* associated = ProfileForVSCodeProfile(vscodeProfileName);
+    // A live lock is Claude Code's own record of which account folder it is
+    // running out of in that window, written by the extension from the
+    // environment the extension host actually has. The folder's VS Code
+    // profile only says which profile the folder was last opened with: that
+    // decides the window's enabled extensions and its terminal environment,
+    // but a window VS Code opened itself keeps the VS Code process's
+    // CLAUDE_CONFIG_DIR, which can be another account than the profile's.
+    // So where both speak, the lock is what the window is really on.
+    //
+    // Except when the folder is associated with a Codex account: the lock is
+    // then written by a Claude extension that is not supposed to be live in
+    // that window at all, under whichever account folder the environment
+    // happened to name (see
+    // bugs/2026-11-04-window-opened-by-vscode-runs-another-account.md), so
+    // the association is the better evidence. Configuration holds no None
+    // accounts, so an association is always Claude or Codex.
+    if (!lockProfile.empty() && (!associated || associated->type == ProfileType::Claude)) return lockProfile;
+    if (associated) return ProfileId(*associated);
+    return L"";
+}
+
 bool ProfileOfWindow(HWND target, const std::wstring& path, const std::wstring& folderName, std::wstring& profile) {
     std::wstring folder = TrimTrailingSeparators(path);
     if (ResolveLaunchedWindowProfile(target, path, folderName, profile)) {
         WarnIfVSCodeProfileDisagrees(folder, profile);
         return true;
     }
-    // A window VS Code opened itself has no launch record here, and VS Code
-    // gives it the VS Code process's environment rather than the one this
-    // app passed for the window it was opened from -- so the folder's VS
-    // Code profile is what the window actually runs, and the only evidence
-    // of it. Before the IDE locks, which only Claude writes (and which a
-    // Codex window's Claude extension writes under the default account).
-    if (const Profile* associated = ProfileForVSCodeProfile(VSCodeProfileForFolder(folder))) {
-        profile = ProfileId(*associated);
-        return true;
-    }
+    // A window VS Code opened itself has no launch record here, so the two
+    // kinds of evidence left are its folder's live Claude IDE lock and the
+    // VS Code profile the folder is associated with (see
+    // ProfileFromExternalEvidence).
     RescanLocksIfDue();
     profile.clear();
     // By path; without one, by folder name. Either way the newest lock wins.
@@ -368,8 +387,11 @@ bool ProfileOfWindow(HWND target, const std::wstring& path, const std::wstring& 
             if (match && (!best || lock.written > best->written)) best = &lock;
         }
     }
-    if (best) {
-        profile = best->profile;
+    std::wstring chosen =
+        ProfileFromExternalEvidence(best ? best->profile : L"", VSCodeProfileForFolder(folder));
+    if (!chosen.empty()) {
+        profile = chosen;
+        WarnIfVSCodeProfileDisagrees(folder, profile);
         return true;
     }
     if (folder.empty() && folderName.empty()) {
