@@ -195,6 +195,26 @@ test('a persisted queue with no clock is given one rather than waiting forever',
   }
 });
 
+test('a couriered message is not mirrored back as a prompt', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'back-seat-echo-'));
+  try {
+    const state = new State(dir, () => {});
+    state.upsertSession('sess-4', { cwd: 'D:\\Work\\example-service' });
+    state.noteCouriered('sess-4', 'Test again');
+    // What the session actually receives: the text wrapped in Claude Code's own
+    // peer-message boilerplate, which fires UserPromptSubmit.
+    const asDelivered =
+      'Another Claude session sent a message:\n<cross-session-message from="uds:...">\n' +
+      'Test again\n</cross-session-message>\nThis came from another Claude session...';
+    assert.strictEqual(state.isCourieredEcho('sess-4', asDelivered), true);
+    assert.strictEqual(state.isCourieredEcho('sess-4', 'please run the tests'), false);
+    assert.strictEqual(state.isCourieredEcho('other', asDelivered), false);
+    assert.strictEqual(state.isCourieredEcho('sess-4', asDelivered, -1), false, 'should expire');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('a failed delivery puts the message back at the front of the queue', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'back-seat-queue-'));
   try {

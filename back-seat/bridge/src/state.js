@@ -30,6 +30,9 @@ class State {
     }
     this.prompts = new Map(); // prompt id -> pending permission request
     this.couriersInFlight = new Set(); // sessions a courier is currently delivering to
+    // What a courier last handed to each session, so the peer message it
+    // becomes is not mirrored straight back to Telegram as a prompt.
+    this.lastCouriered = {};
   }
 
   load() {
@@ -53,6 +56,9 @@ class State {
 
   /** Folds the live queues back into the persisted blob and writes it. */
   saveQueues() {
+    for (const id of Object.keys(this.queues)) {
+      if (!this.queues[id].length) delete this.queues[id];
+    }
     this.data.queues = this.queues;
     this.data.queuedSince = this.queuedSince;
     this.save();
@@ -155,6 +161,26 @@ class State {
   queuedForMs(sessionId) {
     const since = this.queuedSince[sessionId];
     return since ? Date.now() - since : 0;
+  }
+
+  noteCouriered(sessionId, text) {
+    this.lastCouriered[sessionId] = { text: text, at: Date.now() };
+  }
+
+  /**
+   * Whether `prompt` is just a message this bridge delivered coming back round.
+   *
+   * A couriered message reaches the session as a peer message, which starts a
+   * turn, which fires UserPromptSubmit -- so without this the text you sent
+   * from Telegram is mirrored back into the same topic, wrapped in the
+   * peer-message boilerplate.
+   */
+  isCourieredEcho(sessionId, prompt, withinMs = 120000) {
+    const last = this.lastCouriered[sessionId];
+    if (!last || Date.now() - last.at > withinMs) return false;
+    const needle = String(last.text || '').trim();
+    if (needle.length < 3) return false;
+    return String(prompt || '').indexOf(needle) !== -1;
   }
 
   sessionsWithQueue() {

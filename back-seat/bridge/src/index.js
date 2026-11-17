@@ -459,9 +459,11 @@ async function sweepStuckQueues() {
     state.couriersInFlight.add(sessionId);
     log('courier: ' + sessionId.slice(0, 8) + ' has not ended a turn, waking it with ' + queued.length + ' message(s)');
     try {
+      const delivered = queued.join('\n\n');
+      state.noteCouriered(sessionId, delivered);
       await deliverByCourier({
         session: session,
-        text: queued.join('\n\n'),
+        text: delivered,
         stateDir: cfg.stateDir,
         model: cfg.courierModel,
         log: log,

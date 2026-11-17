@@ -6,6 +6,7 @@ rules and `TEMPLATE.md` for the format.
 
 Newest first:
 
+- [2026-11-18 A message sent from Telegram came back into its own topic as a mirrored prompt](2026-11-18-couriered-message-echoed-back.md)
 - [2026-11-18 A Telegram message reported as "Queued" was never delivered, and left no trace](2026-11-18-queued-telegram-message-lost.md)
 - [2026-11-15 A window opened by VS Code was shown as the first Claude account while Claude in it ran the second](2026-11-15-folder-vscode-profile-outranked-the-live-lock.md)
 - [2026-11-04 A running Codex turn showed as Waiting, because a live rollout's last-write time isn't maintained](2026-11-04-codex-running-turn-read-as-waiting.md)
