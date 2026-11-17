@@ -308,6 +308,47 @@ static ClaudeStatus ComputeAiStatus(const TrackedWindow& tw, const std::vector<A
     return result;
 }
 
+// Everything the hub -- and its per-project context menu -- shows for one
+// tracked window. `aiSessions` is every assistant session currently
+// reported, for the AI status indicator; an empty list means no indicator,
+// which is all the context menu needs. The caller is expected to have
+// refreshed `tw.label` from its alias first (see SyncProjectListHud).
+static ProjectListHudEntry MakeHudEntry(HWND hwnd, const TrackedWindow& tw,
+                                        const std::vector<AiSessionStatus>& aiSessions) {
+    ProjectListHudEntry entry;
+    entry.target = hwnd;
+    entry.trackSeq = tw.trackSeq;
+    entry.label = tw.label;
+    entry.rawLabel = tw.rawLabel;
+    entry.aliasKey = tw.aliasKey;
+    entry.path = tw.folderName.empty() ? L"" : ResolveFolderPath(tw.folderName, tw.repoName);
+    entry.color = g_config.palette[tw.colorIndex % g_config.palette.size()];
+    entry.claudeStatus = ComputeAiStatus(tw, aiSessions);
+    entry.profile = tw.profile;
+    entry.profileKnown = tw.profileKnown;
+    entry.emptyWindow = !tw.hasFolderOrRepoInTitle;
+    entry.showProfileIcon = ShowsProfileIcon(tw.profile);
+    entry.loading = IsWindowLoading(tw, hwnd);
+    // Fixed placeholder text while loading -- entry.label/rawLabel
+    // otherwise still churns underneath (see IsWindowLoading), and
+    // that visible text change is itself part of what looked like the
+    // item randomly changing/reordering.
+    if (entry.loading) entry.label = L"Loading...";
+    return entry;
+}
+
+void ShowWindowLabelContextMenu(HWND target, POINT screenPt, const RECT& labelRect) {
+    auto tracked = g_tracked.find(target);
+    if (tracked == g_tracked.end() || !g_projectListHud) return;
+    // Re-resolved here for the same reason as in SyncProjectListHud: the
+    // cached label is only refreshed on track/name-change, so an alias set
+    // from this very menu wouldn't show in the next one.
+    tracked->second.label = ResolveAlias(tracked->second.aliasKey, tracked->second.rawLabel);
+    // No AI sessions scanned: the menu shows no status indicator, and a
+    // scan per right-click would be work for nothing.
+    ShowProjectItemMenuForWindow(g_projectListHud, MakeHudEntry(target, tracked->second, {}), screenPt, labelRect);
+}
+
 static void SyncProjectListHud() {
     if (!g_projectListHud) return;
     // Before the early-outs below: the reserved band follows the config,
@@ -364,28 +405,7 @@ static void SyncProjectListHud() {
         // locally-updated copy with the stale cached one.
         kv.second.label = ResolveAlias(kv.second.aliasKey, kv.second.rawLabel);
 
-        ProjectListHudEntry entry;
-        entry.target = kv.first;
-        entry.trackSeq = kv.second.trackSeq;
-        entry.label = kv.second.label;
-        entry.rawLabel = kv.second.rawLabel;
-        entry.aliasKey = kv.second.aliasKey;
-        entry.path = kv.second.folderName.empty()
-                         ? L""
-                         : ResolveFolderPath(kv.second.folderName, kv.second.repoName);
-        entry.color = g_config.palette[kv.second.colorIndex % g_config.palette.size()];
-        entry.claudeStatus = ComputeAiStatus(kv.second, aiSessions);
-        entry.profile = kv.second.profile;
-        entry.profileKnown = kv.second.profileKnown;
-        entry.emptyWindow = !kv.second.hasFolderOrRepoInTitle;
-        entry.showProfileIcon = ShowsProfileIcon(kv.second.profile);
-        entry.loading = IsWindowLoading(kv.second, kv.first);
-        // Fixed placeholder text while loading -- entry.label/rawLabel
-        // otherwise still churns underneath (see IsWindowLoading), and
-        // that visible text change is itself part of what looked like the
-        // item randomly changing/reordering.
-        if (entry.loading) entry.label = L"Loading...";
-        entries.push_back(entry);
+        entries.push_back(MakeHudEntry(kv.first, kv.second, aiSessions));
     }
 
     ProjectListHudStyle style;

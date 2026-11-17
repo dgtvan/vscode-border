@@ -134,3 +134,15 @@ void SetProjectListHudDocked(HWND hud, bool docked, int rowHeight, bool matchTas
 // anywhere in the list.
 void UpdateProjectListHud(HWND hud, const std::vector<ProjectListHudEntry>& entries,
                           const ProjectListHudStyle& style);
+
+// Opens the hub's per-project context menu -- the same one a right-click on
+// a hub item gives -- for a right-click somewhere else: today, on a VS Code
+// window's own border label chip (see overlay.h). `entry` describes that
+// window as the caller tracks it, so the menu is identical whether or not
+// the hub itself is on; `screenPt` is where the menu opens, and `labelRect`
+// (screen coords) the chip it was opened from, which the alias edit box and
+// the note popover position themselves against instead of a hub item.
+// Does nothing when the hub window doesn't exist. The call doesn't return
+// until the menu is dismissed and the chosen action has been started.
+void ShowProjectItemMenuForWindow(HWND hud, const ProjectListHudEntry& entry, POINT screenPt,
+                                  const RECT& labelRect);

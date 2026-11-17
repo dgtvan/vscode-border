@@ -4,6 +4,7 @@
 #include "focus_trace.h"
 #include "layered_rendering.h"
 #include "logger.h"
+#include "tracking.h"
 
 #include <algorithm>
 #include <cstdlib>
@@ -21,6 +22,7 @@ struct OverlayState {
     bool clickable = false; // WS_EX_TRANSPARENT currently lifted (see UpdateOverlayLabelHover)
     bool pressed = false; // left button went down on the chip and hasn't come up yet
     bool dragging = false; // ...and has moved past kLabelDragThreshold
+    bool rightPressed = false; // right button went down on the chip and hasn't come up yet (see WM_RBUTTONUP)
     bool wasZoomed = false; // target was maximized when the press began
     POINT pressPos = {};    // cursor at the press (or at the restore, see WM_MOUSEMOVE)
     RECT pressRect = {};    // target's window rect at the same moment
@@ -47,13 +49,13 @@ void UpdateOverlayLabelHover(HWND overlay) {
     auto it = g_overlays.find(overlay);
     if (it == g_overlays.end()) return;
     OverlayState& st = it->second;
-    if (st.pressed) return; // mid-press/drag: stays clickable until the button comes up
+    if (st.pressed || st.rightPressed) return; // mid-press/drag: stays clickable until the button comes up
     bool want = false;
     POINT pt;
     RECT o;
     // A button already held (e.g. a text selection being dragged across the
     // corner) is someone else's gesture -- don't start catching it.
-    bool buttonDown = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
+    bool buttonDown = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0 || (GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0;
     if (IsWindowVisible(overlay) && GetCursorPos(&pt) && GetWindowRect(overlay, &o) && (st.clickable || !buttonDown)) {
         RECT chip = st.label;
         OffsetRect(&chip, o.left, o.top);
@@ -123,9 +125,41 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         case WM_LBUTTONUP:
             if (GetCapture() == hwnd) ReleaseCapture();
             return 0;
+        case WM_RBUTTONDOWN:
+            // Right-click on the chip opens the same per-project menu the
+            // hub gives for this window's item. Captured like the left
+            // press so the button-up lands here even if the cursor has
+            // slipped off the chip in between; ignored outright mid-drag,
+            // so a left drag in progress isn't left half-finished behind a
+            // modal menu.
+            if (!st.target || !IsWindow(st.target) || st.pressed) return 0;
+            st.rightPressed = true;
+            SetCapture(hwnd);
+            return 0;
+        case WM_RBUTTONUP: {
+            if (!st.rightPressed) return 0;
+            st.rightPressed = false;
+            if (GetCapture() == hwnd) ReleaseCapture();
+            // Everything the menu needs, read out before it goes up: it
+            // runs a modal loop, during which this app's own timers keep
+            // being pumped, so the window can be untracked and this
+            // overlay (and `st` with it) destroyed while the call is still
+            // on the stack -- nothing below may touch either again.
+            HWND target = st.target;
+            RECT chip = st.label;
+            POINT pt;
+            if (!target || !IsWindow(target) || IsRectEmpty(&chip) || !GetCursorPos(&pt)) return 0;
+            RECT o;
+            if (!GetWindowRect(hwnd, &o)) return 0;
+            OffsetRect(&chip, o.left, o.top);
+            if (!PtInRect(&chip, pt)) return 0; // released somewhere else -- not a click on the chip
+            ShowWindowLabelContextMenu(target, pt, chip);
+            return 0;
+        }
         case WM_CAPTURECHANGED:
             st.pressed = false;
             st.dragging = false;
+            st.rightPressed = false;
             return 0;
         case WM_NCDESTROY:
             g_overlays.erase(it);

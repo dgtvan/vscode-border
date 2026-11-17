@@ -256,6 +256,14 @@ actions, favourites, close.
   folder from the "+" button's favourites menu -- see
   [favourites](#project-list-hud-favourites-and-recent-folders) below.
 
+Right-clicking the border label chip gives exactly the same menu, acting on
+the same window, whether or not the hub itself is on (`show_project_list`).
+The one difference is where the things the menu opens appear: **Set
+Alias...** opens its edit box over the chip rather than over the hub item,
+and **Note** opens its popover just above the chip instead of above the
+hub's band. A left-click-and-hold on the chip still drags the window, so the
+menu only opens on a release of the right button over the chip itself.
+
 The directory and favourites groups act on the folder the window actually
 has open -- a worktree or a subdirectory of a repo, not the repo's root --
 which is resolved to a real absolute path via the same workspaceStorage
@@ -350,7 +358,8 @@ there.
 
 Right-click any item (or its border label chip -- same underlying label)
 and choose **Set Alias** to rename how it displays, without touching the
-actual folder/repo/branch. The item's text turns into an editable box in
+actual folder/repo/branch. The item's text (or the chip, when the menu came
+from there) turns into an editable box in
 place -- type the new name and press Enter (or click elsewhere) to save it,
 or Escape to cancel; clearing the text back to empty removes the alias.
 Once an item has an alias, the same menu also offers **Clear Alias**, which

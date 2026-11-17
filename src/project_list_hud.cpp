@@ -827,14 +827,16 @@ static void BeginAliasEditBox(HWND hud, ProjectListHudState* state, const RECT& 
     state->editFavouritePath = favouritePath;
 }
 
-// Turns item `index` into an inline alias text box over the item itself
-// (see BeginAliasEditBox).
-static void BeginAliasEdit(HWND hud, ProjectListHudState* state, int index) {
-    if (!state || index < 0 || index >= (int)state->itemRects.size() || index >= (int)state->entries.size()) return;
-    const RECT& item = state->itemRects[index];
-    RECT screenRect = {state->x + item.left, state->y + item.top, state->x + item.right, state->y + item.bottom};
-    const ProjectListHudEntry& entry = state->entries[index];
-    BeginAliasEditBox(hud, state, screenRect, entry.label, entry.aliasKey, index, L"");
+// Turns `anchor` (screen coords -- the hub item itself, or the window's own
+// border label chip when the menu came from there) into an inline alias
+// text box for `entry` (see BeginAliasEditBox). `index` is that entry's hub
+// item, or -1 when it has none, which only costs the immediate redraw of
+// the hub's own copy of the text (see EndAliasEdit) -- the alias itself is
+// saved either way and the next sync picks it up.
+static void BeginAliasEdit(HWND hud, ProjectListHudState* state, int index, const ProjectListHudEntry& entry,
+                           const RECT& anchor) {
+    if (!state) return;
+    BeginAliasEditBox(hud, state, anchor, entry.label, entry.aliasKey, index, L"");
 }
 
 // Opens an alias text box for favourite `path` (which may not be open as a
@@ -853,14 +855,16 @@ static void BeginFavouriteAliasEdit(HWND hud, ProjectListHudState* state, const 
     BeginAliasEditBox(hud, state, screenRect, label, aliasKey, -1, path);
 }
 
-// Clears whatever alias is set for item `index`, reverting its displayed
-// text back to the raw label -- the same end result as BeginAliasEdit
-// followed by committing an empty string, just without opening the edit
-// box first.
-static void ClearAlias(HWND hud, ProjectListHudState* state, int index) {
-    if (!state || index < 0 || index >= (int)state->entries.size()) return;
-    SetAlias(state->entries[index].aliasKey, L"");
-    state->entries[index].label = state->entries[index].rawLabel;
+// Clears whatever alias is set for `entry`, reverting its displayed text
+// back to the raw label -- the same end result as BeginAliasEdit followed
+// by committing an empty string, just without opening the edit box first.
+// `index` is the entry's hub item, or -1 when it has none (see
+// BeginAliasEdit).
+static void ClearAlias(HWND hud, ProjectListHudState* state, int index, const ProjectListHudEntry& entry) {
+    if (!state) return;
+    SetAlias(entry.aliasKey, L"");
+    if (index >= 0 && index < (int)state->entries.size() && state->entries[index].aliasKey == entry.aliasKey)
+        state->entries[index].label = state->entries[index].rawLabel;
     RenderProjectListHud(hud, state);
 }
 
@@ -1535,7 +1539,7 @@ static void RegisterProjectNoteClass(HINSTANCE hInstance) {
     registered = true;
 }
 
-// Opens the note popover for item `index`: one large text box for whatever
+// Opens the note popover for `entry`: one large text box for whatever
 // the user wants to keep against this project, and a Close button. There is
 // no Save button and nothing to press -- the text is written by itself
 // kNoteSaveDelayMs after the last keystroke, again whenever the popover is
@@ -1550,9 +1554,13 @@ static void RegisterProjectNoteClass(HINSTANCE hInstance) {
 // An owned top-level window, like the alias edit box, rather than anything
 // the HUD draws itself -- the HUD paints via UpdateLayeredWindow, which
 // child controls don't reliably composite over (see BeginAliasEditBox).
-static void ShowNoteEditor(HWND hud, ProjectListHudState* state, int index) {
-    if (!state || index < 0 || index >= (int)state->entries.size()) return;
-    const ProjectListHudEntry& entry = state->entries[index];
+//
+// `anchor` (screen coords) is what the popover opens above: the hub item
+// the menu was opened from, or the window's own border label chip when it
+// came from there (see ShowProjectItemMenuForWindow).
+static void ShowNoteEditor(HWND hud, ProjectListHudState* state, const ProjectListHudEntry& entry,
+                           const RECT& anchor) {
+    if (!state) return;
     if (entry.aliasKey.empty()) return;
 
     if (state->noteWindow) {
@@ -1577,14 +1585,9 @@ static void ShowNoteEditor(HWND hud, ProjectListHudState* state, int index) {
         }
     }
 
-    // Centred over the item it belongs to and sitting just above the band,
+    // Centred over whatever it was opened from and sitting just above it,
     // clamped into that monitor's work area so it can't open off-screen or
     // under the taskbar.
-    RECT anchor = {state->x, state->y, state->x + 1, state->y + 1};
-    if (index < (int)state->itemRects.size()) {
-        const RECT& item = state->itemRects[index];
-        anchor = {state->x + item.left, state->y + item.top, state->x + item.right, state->y + item.bottom};
-    }
     int x = (int)((anchor.left + anchor.right) / 2) - width / 2;
     int y = (int)anchor.top - height - kProjectListGap;
     MONITORINFO mi = {sizeof(mi)};
@@ -1693,7 +1696,21 @@ static void ShowNoteEditor(HWND hud, ProjectListHudState* state, int index) {
         rich ? L"on" : L"off (plain box)");
 }
 
-static void ShowItemContextMenu(HWND hud, ProjectListHudState* state, int index, POINT screenPt) {
+// Opens the per-project menu for `entry` at `screenPt`. Everything it
+// offers comes from `entry` itself rather than from the hub's own copy, so
+// the same menu serves a right-click on a hub item and one on that window's
+// border label chip (see ShowProjectItemMenuForWindow) -- `index` is the
+// entry's hub item, or -1 when it has none, and only decides whether the
+// hub's displayed text can be updated on the spot. `anchor` (screen coords)
+// is what the alias box and the note popover position themselves against:
+// the hub item, or the label chip.
+//
+// `entry` is taken by value deliberately: TrackPopupMenu below runs a modal
+// loop that keeps pumping this app's timers, so a sync behind the menu can
+// rebuild state->entries while it's up -- a reference into that vector
+// wouldn't survive until the command is acted on.
+static void ShowItemContextMenu(HWND hud, ProjectListHudState* state, int index, ProjectListHudEntry entry,
+                                POINT screenPt, const RECT& anchor) {
     // Groups top to bottom: note, reopen, AI CLI, directory, window, alias, favourites, close. No path means VS
     // Code hasn't recorded this window's folder in its own workspaceStorage
     // (e.g. a multi-root workspace) -- nothing to copy/open in Explorer or
@@ -1715,11 +1732,11 @@ static void ShowItemContextMenu(HWND hud, ProjectListHudState* state, int index,
     // assistant profile (any configured one but the window's own) -- see
     // vscode_cli.h's CloseAndReopenVSCodeWindows. Left off with no path, or
     // when there's no other profile.
-    bool loading =index >= 0 && index < (int)state->entries.size() && state->entries[index].loading;
-    bool hasPath = !loading && index >= 0 && index < (int)state->entries.size() && !state->entries[index].path.empty();
-    bool alreadyFav = hasPath && EntryIsFavourite(state->entries[index]);
-    bool hasAlias = !loading && index >= 0 && index < (int)state->entries.size() &&
-                    state->entries[index].label != state->entries[index].rawLabel;
+    if (!state) return;
+    bool loading = entry.loading;
+    bool hasPath = !loading && !entry.path.empty();
+    bool alreadyFav = hasPath && EntryIsFavourite(entry);
+    bool hasAlias = !loading && entry.label != entry.rawLabel;
 
     HMENU menu = CreatePopupMenu();
     UINT itemFlags = MF_STRING | (loading ? MF_GRAYED : 0);
@@ -1738,11 +1755,11 @@ static void ShowItemContextMenu(HWND hud, ProjectListHudState* state, int index,
     if (loading && !profiles.empty()) {
         AppendMenuW(menu, itemFlags, 0, L"Reopen As");
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-    } else if (hasPath || state->entries[index].emptyWindow) {
+    } else if (hasPath || entry.emptyWindow) {
         HMENU reopenMenu = CreatePopupMenu();
         for (size_t slot = 0; slot < profiles.size(); slot++) {
             const std::wstring& profile = profiles[slot];
-            if (state->entries[index].profileKnown && SameProfile(profile, state->entries[index].profile)) continue;
+            if (entry.profileKnown && SameProfile(profile, entry.profile)) continue;
             AppendProfileMenuItem(reopenMenu, kReopenAsBase + (UINT)slot, profile);
         }
         if (GetMenuItemCount(reopenMenu) > 0) {
@@ -1792,9 +1809,7 @@ static void ShowItemContextMenu(HWND hud, ProjectListHudState* state, int index,
     DestroyMenu(menu); // recursively destroys the Reopen As and Open in AI CLI submenus too
     if (cmd >= (int)kOpenCliBase) {
         size_t slot = (size_t)(cmd - (int)kOpenCliBase);
-        if (index < 0 || index >= (int)state->entries.size()) return;
         if (!cliProfiles.empty() && slot >= cliProfiles.size()) return;
-        const ProjectListHudEntry& entry = state->entries[index];
         std::wstring profile = cliProfiles.empty() ? std::wstring() : cliProfiles[slot];
         Log(L"hud item menu: [%ls] -> Open in AI CLI as [%ls]", entry.label.c_str(), ProfileName(profile).c_str());
         OpenAiCliSession(entry.path, L"hud-item-open-in-ai-cli", profile);
@@ -1802,8 +1817,7 @@ static void ShowItemContextMenu(HWND hud, ProjectListHudState* state, int index,
     }
     if (cmd >= (int)kReopenAsBase) {
         size_t slot = (size_t)(cmd - (int)kReopenAsBase);
-        if (index < 0 || index >= (int)state->entries.size() || slot >= profiles.size()) return;
-        const ProjectListHudEntry& entry = state->entries[index];
+        if (slot >= profiles.size()) return;
         const std::wstring& profile = profiles[slot];
         Log(L"hud item menu: [%ls] -> Reopen As [%ls]", entry.label.c_str(), ProfileName(profile).c_str());
         ReopenWindow w;
@@ -1814,38 +1828,69 @@ static void ShowItemContextMenu(HWND hud, ProjectListHudState* state, int index,
         CloseAndReopenVSCodeWindows({w}, false, L"hud-item-reopen-as");
         return;
     }
-    if (cmd > 0 && index >= 0 && index < (int)state->entries.size()) {
+    if (cmd > 0) {
         static const wchar_t* const kActions[] = {L"", L"Set Alias", L"Clear Alias", L"Add to Favourites",
                                                   L"Remove from Favourites", L"Copy Directory Path",
                                                   L"Open Directory in File Explorer", L"Close Window",
                                                   L"Fit to Screen", L"Note"};
-        Log(L"hud item menu: [%ls] -> %ls", state->entries[index].label.c_str(),
+        Log(L"hud item menu: [%ls] -> %ls", entry.label.c_str(),
             cmd < (int)(sizeof(kActions) / sizeof(kActions[0])) ? kActions[cmd] : L"?");
     }
-    if (cmd == 1) BeginAliasEdit(hud, state, index);
-    else if (cmd == 2) ClearAlias(hud, state, index);
+    if (cmd == 1) BeginAliasEdit(hud, state, index, entry, anchor);
+    else if (cmd == 2) ClearAlias(hud, state, index, entry);
     else if (cmd == 3) {
-        const ProjectListHudEntry& entry = state->entries[index];
         AddFavourite(entry.label, entry.path, entry.aliasKey);
     } else if (cmd == 4) {
-        RemoveFavourite(state->entries[index].path);
+        RemoveFavourite(entry.path);
     } else if (cmd == 5) {
-        CopyPathToClipboard(hud, state->entries[index].path);
+        CopyPathToClipboard(hud, entry.path);
     } else if (cmd == 6) {
-        OpenPathInExplorer(state->entries[index].path);
-    } else if (cmd == 7 && index >= 0 && index < (int)state->entries.size()) {
+        OpenPathInExplorer(entry.path);
+    } else if (cmd == 7) {
         // Same request as the window's own X button -- VS Code still gets
-        // to prompt about unsaved changes (see CloseVSCodeWindow).
-        HWND target = state->entries[index].target;
-        CloseVSCodeWindow(target);
-        Log(L"hud item close: sent WM_CLOSE to [%ls]", state->entries[index].label.c_str());
-    } else if (cmd == 8 && index >= 0 && index < (int)state->entries.size()) {
-        HWND target = state->entries[index].target;
-        FitVSCodeWindowToScreen(target);
-        RequestForeground(target, FocusTargetKind::ExternalWindow, L"hud-item-fit-to-screen");
+        // to prompt about unsaved changes (see CloseVSCodeWindow). The
+        // window may have gone while the menu was up.
+        if (IsWindow(entry.target)) {
+            CloseVSCodeWindow(entry.target);
+            Log(L"hud item close: sent WM_CLOSE to [%ls]", entry.label.c_str());
+        }
+    } else if (cmd == 8) {
+        if (IsWindow(entry.target)) {
+            FitVSCodeWindowToScreen(entry.target);
+            RequestForeground(entry.target, FocusTargetKind::ExternalWindow, L"hud-item-fit-to-screen");
+        }
     } else if (cmd == 9) {
-        ShowNoteEditor(hud, state, index);
+        ShowNoteEditor(hud, state, entry, anchor);
     }
+}
+
+// The same menu, for a right-click on a VS Code window's own border label
+// chip (see overlay.h) rather than on a hub item: `entry` is built by the
+// caller from what it tracks about that window, so this works whether or
+// not the hub is on, and `labelRect` (screen coords) is the chip itself, so
+// the alias box opens over the label and the note popover above it. The
+// menu is still owned by the hub window -- it's this app's only ordinary
+// top-level window, and a popup menu needs an owner that can take the
+// foreground (the overlay is WS_EX_NOACTIVATE and click-through).
+void ShowProjectItemMenuForWindow(HWND hud, const ProjectListHudEntry& entry, POINT screenPt,
+                                  const RECT& labelRect) {
+    ProjectListHudState* state = hud ? (ProjectListHudState*)GetWindowLongPtrW(hud, GWLP_USERDATA) : nullptr;
+    if (!state || !entry.target) return;
+    int index = -1;
+    for (size_t i = 0; i < state->entries.size(); i++) {
+        if (state->entries[i].target == entry.target) {
+            index = (int)i;
+            break;
+        }
+    }
+    // The chip is only as wide as its own text, which can leave too little
+    // room to type an alias into. Widen what the alias box and the note
+    // popover anchor to -- rightwards, since the chip sits at the window's
+    // top-left corner -- to the same minimum a favourite's alias box uses.
+    RECT anchor = labelRect;
+    anchor.right = std::max(anchor.right, anchor.left + state->fontSize * 16);
+    Log(L"label menu: opened for [%ls]%ls", entry.label.c_str(), index < 0 ? L" (no hub item)" : L"");
+    ShowItemContextMenu(hud, state, index, entry, screenPt, anchor);
 }
 
 // Click on the fixed "+" new-window button. First "Start VS Code": with
@@ -2474,7 +2519,15 @@ static LRESULT CALLBACK ProjectListHudWndProc(HWND hwnd, UINT msg, WPARAM wParam
                 if (index >= 0 && index < (int)state->entries.size()) {
                     POINT screenPt = {GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
                     ClientToScreen(hwnd, &screenPt);
-                    ShowItemContextMenu(hwnd, state, index, screenPt);
+                    // The item itself is what the alias box and the note
+                    // popover anchor to (see ShowItemContextMenu).
+                    RECT anchor = {state->x, state->y, state->x + 1, state->y + 1};
+                    if (index < (int)state->itemRects.size()) {
+                        const RECT& item = state->itemRects[index];
+                        anchor = {state->x + item.left, state->y + item.top, state->x + item.right,
+                                  state->y + item.bottom};
+                    }
+                    ShowItemContextMenu(hwnd, state, index, state->entries[index], screenPt, anchor);
                 }
             }
             return 0;
