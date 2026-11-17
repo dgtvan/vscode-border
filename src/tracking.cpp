@@ -12,6 +12,7 @@
 #include "logger.h"
 #include "overlay.h"
 #include "project_list_hud.h"
+#include "project_note.h"
 #include "window_discovery.h"
 #include "window_title.h"
 #include "worktree_resolver.h"
@@ -714,6 +715,7 @@ static void UntrackWindow(HWND hwnd) {
     ForgetWindowProfile(hwnd);
     FreeColorIndex(it->second.colorIndex);
     ForgetSessionAlias(SessionAliasKey(it->second.trackSeq));
+    ForgetSessionNote(SessionAliasKey(it->second.trackSeq));
     ReleasePidHooks(it->second.pid);
     DestroyWindow(it->second.overlay);
     g_tracked.erase(it);

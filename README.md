@@ -140,7 +140,7 @@ can find and switch between windows at a glance. It includes minimized
 windows, so it doubles as a restore list. Enable it with
 `show_project_list=true`. A plain right-click on an item opens a context
 menu (**Reopen As**, **Copy Directory Path** / **Open Directory in File
-Explorer** for the window's folder, **Fit to Screen**, **Set Alias**, **Add to Favourites** and **Close Window**
+Explorer** for the window's folder, **Fit to Screen**, **Note**, **Set Alias**, **Add to Favourites** and **Close Window**
 -- see below).
 
 ![The hub band above the taskbar: project chips on the left, usage rings on the right](assets/hub-bar.png)
@@ -154,6 +154,12 @@ configured Claude or Codex account. Everything between them is empty band,
 painted to match the taskbar; that middle stretch is cut out of this
 screenshot (the `...`), which is why the two ends look closer together than
 they are on screen.
+
+Every chip is the same width, so a label too long to fit is drawn cut off
+with an ellipsis. Hovering such an item for a moment shows its label in
+full, in a small tooltip just above the band -- the same tooltip the
+[usage rings](#claude-usage-rings) use. An item whose label already fits
+gets none, since it would only repeat what the chip is showing.
 
 ### Project list HUD position
 
@@ -212,8 +218,8 @@ apply to.
 
 Right-clicking a HUD item (or its border label chip -- both act on the same
 window) opens a menu of everything you can do with that window's project,
-grouped top to bottom: reopen, AI CLI, directory actions, alias actions,
-favourites, close.
+grouped top to bottom: reopen, AI CLI, directory actions, note, alias
+actions, favourites, close.
 
 ![Context menu on a HUD item, showing the directory, alias and favourites groups](assets/item-menu.png)
 
@@ -241,6 +247,8 @@ favourites, close.
   unplugging a monitor, say): it un-maximizes it, sizes it to 75% of the
   screen's width and height (not counting the taskbar) and centers it, on
   whichever monitor most of the window is on.
+- **Note...** opens a scratch pad for that project -- see
+  [notes](#project-list-hud-notes) below.
 - **Set Alias...** / **Clear Alias** rename how the window displays -- see
   [aliases](#project-list-hud-aliases) below.
 - **Add to Favourites** / **Remove from Favourites** save or drop that
@@ -259,6 +267,53 @@ instance), there's nothing for those items to act on, so both groups are
 left off entirely rather than shown greyed out, leaving just the alias
 group. **Clear Alias** likewise only appears once the item actually has an
 alias.
+
+### Project list HUD notes
+
+**Note...** on an item's right-click menu opens a popover above the hub: one
+large text box holding whatever you want to keep against that project --
+what you were in the middle of, a ticket number, a command you keep
+forgetting. There is no Save button. Everything typed is written by itself
+300 ms after you stop typing, again whenever the popover loses focus, and
+again when it closes, so nothing is ever more than a moment away from being
+on disk. **Close** (or Escape, or the window's X) shuts it. If the text can't be
+saved -- the write failed, or the text box couldn't be read to save from --
+closing asks first, with "keep it open so I can copy the text out" as the
+default answer, rather than discarding anything quietly or trapping you in a
+popover that won't close.
+
+URLs are picked out as you type and drawn as links -- blue and underlined.
+**Ctrl+left-click** a link to open it in your browser; a plain click just
+places the caret, as it does anywhere else in the text, so clicking around a
+note full of links never launches anything by accident. Only `http://` and
+`https://` open, plus a bare `www.` host, which gets `https://` put in
+front. Anything else a URL detector might offer -- `file:`, or some other
+scheme a local program has registered -- is recognized as a link but not
+opened, since "open whatever this text says" is a bigger promise than a
+scratch pad needs to make.
+
+The text box is a Rich Edit control, which is what makes the link styling
+and detection possible -- a plain text box cannot style part of its text. If
+`Msftedit.dll` can't be loaded for any reason, the popover falls back to a
+plain text box: notes still work exactly as described, just without links,
+and the log line for the note says `links off (plain box)`.
+
+The popover is resizable, and the size you leave it at is remembered -- for
+every project, not per note -- so it reopens the way you sized it, this run
+and after a restart. It opens centred over its own item and clamped to that
+monitor's work area, so a size saved on a larger screen can't put it
+off-screen. Only one popover is open at a time: opening a note for another
+project saves and closes the previous one.
+
+Notes live in `notes.ini` next to `config.ini` (and the popover's size in
+`note_popover.ini`), one line per project with line breaks escaped, keyed the same way as
+[aliases](#project-list-hud-aliases) -- so a note follows that folder/repo
+across window and app restarts, and two windows that display the identical
+label share one note. A window with no folder open at all has no stable key
+to file a note under, so its note is kept only while that window is tracked
+and never written to disk. Notes are written via a temporary file and a
+replacing rename, so an interrupted save can't truncate the notes already
+there.
 
 ### Project list HUD aliases
 
@@ -289,8 +344,9 @@ Clicking the fixed "+" square at the end of the project list HUD opens a
 menu. **Start VS Code** opens a brand-new, empty VS Code window -- with
 [assistant profiles](#assistant-profiles) configured it's a
 submenu of which profile to open it as. **Start AI CLI** sits beside it and
-does the same for a terminal CLI session, started in your user profile
-folder -- see [AI CLI launches](#ai-cli-launches). Below them, past a divider, is
+does the same for a terminal CLI session, with each account expanding once
+more to the working directory to start it in -- see [AI CLI
+launches](#ai-cli-launches). Below them, past a divider, is
 **Recent** (see below), then past another divider a
 **Favourites** submenu: your saved favourite projects/folders
 sorted by name, one submenu per favourite -- hover a favourite's name to expand it to
@@ -334,13 +390,18 @@ a **terminal CLI session**, on the same [assistant
 profiles](#assistant-profiles) the window launches use:
 
 - **Start AI CLI**, in the "+" button's menu next to **Start VS Code**,
-  starts a session with no project, in your user profile folder.
+  starts a session with no project. Having no project, it has no folder to
+  run in either, so each account expands to that choice: **Use User Profile
+  as Working Directory** (your user profile folder, which this launch has
+  always used) or **Select Working Directory...**, which opens the shell's
+  folder picker and starts the session in the folder you pick.
 - **Open in AI CLI**, on a HUD item's right-click menu and on each
   favourite/recent project in the "+" button's menu, starts one in that
   project's folder.
 
 Both are submenus of which account to run as, in profile slot order, with
-the same names and icons as the window launches. The account is what picks
+the same names and icons as the window launches -- **Start AI CLI** one
+level further, as above. The account is what picks
 the CLI: a Claude account runs Claude Code's `claude` pointed at that
 account's folder via `CLAUDE_CONFIG_DIR`, a Codex account runs `codex`
 pointed at its folder via `CODEX_HOME`. So two accounts' sessions stay

@@ -9,13 +9,17 @@
 #include "layered_rendering.h"
 #include "logger.h"
 #include "monitor_scenario.h"
+#include "project_note.h"
 #include "taskbar_backdrop.h"
 #include "vscode_cli.h"
 #include "window_discovery.h"
 #include "worktree_resolver.h"
 
 #include <dwmapi.h>
+#define _RICHEDIT_VER 0x0500 // Rich Edit 4.1 (Msftedit.dll): EM_GETTEXTEX, MSFTEDIT_CLASS
+#include <richedit.h>
 #include <shellapi.h>
+#include <shobjidl.h>
 #include <windowsx.h>
 
 #include <algorithm>
@@ -43,6 +47,9 @@ static const UINT_PTR kClaudePulseTimerId = 1; // repaints while >=1 item is Cla
                                                 // loading, to animate its indicator -- started/stopped
                                                 // on demand, see UpdateProjectListHud
 static const UINT kClaudePulseIntervalMs = 150;
+static const UINT_PTR kItemTooltipTimerId = 2; // hover dwell before an item's label tooltip appears -- see
+                                               // SyncItemTooltip
+static const UINT kItemTooltipDelayMs = 400;
 // Ring-spinner geometry shared by the Claude "Working" indicator and the
 // loading-state indicator (see DrawHudItem): 8 cells around a 3x3 grid's
 // perimeter (empty center), in clockwise order, one lit at a time.
@@ -61,11 +68,27 @@ static const UINT kUsageUnavailablePulseMs = 1600; // one fade out and back in o
 static const COLORREF kUsageTrackColor = RGB(84, 89, 96),
                       kUsageOkColor = RGB(63, 174, 106), kUsageWarnColor = RGB(224, 165, 38),
                       kUsageCriticalColor = RGB(224, 81, 59), kUsageStaleColor = RGB(138, 148, 156);
-static const wchar_t* kUsageTooltipClassName = L"VSCodeBorderUsageTooltipWndClass";
+static const wchar_t* kHudTooltipClassName = L"VSCodeBorderHudTooltipWndClass";
 static const wchar_t* kUsageStripClassName = L"VSCodeBorderUsageStripWndClass";
-static const int kUsageTooltipPadX = 8, kUsageTooltipPadY = 5;
-static const COLORREF kUsageTooltipBackColor = RGB(43, 43, 43), kUsageTooltipBorderColor = RGB(96, 96, 96),
-                      kUsageTooltipTextColor = RGB(235, 235, 235);
+static const int kHudTooltipPadX = 8, kHudTooltipPadY = 5, kHudTooltipGap = 4;
+static const COLORREF kHudTooltipBackColor = RGB(43, 43, 43), kHudTooltipBorderColor = RGB(96, 96, 96),
+                      kHudTooltipTextColor = RGB(235, 235, 235);
+
+// The note popover (see ShowNoteEditor): a plain resizable window holding
+// one large multiline text box and a Close button. kNoteSaveDelayMs is the
+// idle gap after the last keystroke before the text is written -- short
+// enough that nothing typed is ever more than a moment from being on disk,
+// long enough not to rewrite notes.ini on every character.
+static const wchar_t* kProjectNoteClassName = L"VSCodeBorderProjectNoteWndClass";
+static const int kNoteDefaultWidth = 460, kNoteDefaultHeight = 300;
+static const int kNotePad = 10, kNoteButtonWidth = 86, kNoteButtonHeight = 26;
+static const int kNoteMinWidth = 240, kNoteMinHeight = 160;
+static const int kNoteCloseButtonId = 1;
+static const UINT_PTR kNoteSaveTimerId = 1;
+// Rich Edit reports its own text length and character ranges in characters;
+// a note has no useful length limit, but EM_EXLIMITTEXT needs a number.
+static const LONG kNoteTextLimit = 16 * 1024 * 1024;
+static const UINT kNoteSaveDelayMs = 300;
 
 static HFONT CreateHudFont(int fontSize, int weight) {
     return CreateFontW(-fontSize, 0, 0, 0, weight, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_TT_PRECIS,
@@ -98,11 +121,19 @@ struct ProjectListHudState {
     HWND usageStrip = nullptr;  // the rings' own window, at the right end of the band (see SyncUsageStrip)
     int usageHoverRing = -1;    // ring group under the cursor, -1 for none
     bool usageTrackingMouseLeave = false;
-    HWND usageTooltip = nullptr; // popup shown above a hovered ring group (see SyncUsageTooltip)
-    int usageTooltipRing = -1;   // the ring group it's showing, -1 while hidden
-    std::wstring usageTooltipText;
-    HFONT usageTooltipFont = nullptr;
-    int usageTooltipFontSize = 0;
+    // One tooltip popup, shared by the two things that have one: a hovered
+    // usage ring group and a hovered item whose label doesn't fit its chip
+    // (see SyncUsageTooltip / SyncItemTooltip). `hudTooltipSource` says
+    // which of them is showing, so neither can hide the other's.
+    HWND hudTooltip = nullptr;
+    enum TooltipSource { TooltipNone, TooltipItem, TooltipRing } hudTooltipSource = TooltipNone;
+    std::wstring hudTooltipText;   // what it's showing, empty while hidden
+    RECT hudTooltipAnchor = {};    // screen rect it sits above, i.e. what's hovered
+    bool itemTooltipPending = false; // kItemTooltipTimerId is running: an item is hovered and its tooltip
+                                     // is waiting out the dwell delay
+    int itemTooltipPendingIndex = -1; // the item that dwell is for -- moving to another restarts it
+    HFONT hudTooltipFont = nullptr;
+    int hudTooltipFontSize = 0;
     RECT actionButtonRects[3] = {}; // indexed by HudActionButton; only the first ActionButtonCount are
                                      // valid -- see Rebuild*ItemRects. Not part of itemRects/entries: fixed
                                      // at the end, no drag-reorder. Button k's "index" for hover/click
@@ -140,6 +171,19 @@ struct ProjectListHudState {
     std::wstring editAliasKey;      // the key that alias edit sets
     int editIndex = -1;             // the hub item being edited, -1 for a favourite
     std::wstring editFavouritePath; // the favourite or recent folder being edited, empty for a hub item
+    // The note popover (see ShowNoteEditor). Only one is open at a time, for
+    // the project in noteKey; unlike editControl above it doesn't suppress
+    // syncs, since it sits above the band rather than over the hub itself,
+    // so the hub keeps working while a note is open.
+    HWND noteWindow = nullptr;
+    HWND noteEdit = nullptr;
+    bool noteRich = false; // the text box is a Rich Edit (links detected and clickable), not a plain EDIT
+    HFONT noteFont = nullptr;
+    std::wstring noteKey;       // alias key whose note the popover is editing (see project_note.h)
+    std::wstring noteSavedText; // what was last written for noteKey, so autosave skips no-op writes and
+                                 // a failed write stays visibly unsaved until it succeeds
+    int noteWidth = 0, noteHeight = 0; // size the user last left the popover at -- also persisted, see
+                                        // SaveNotePopoverSize, so it survives a restart
     bool contextMenuOpen = false; // true for the duration of TrackPopupMenu's modal loop -- see
                                    // UpdateProjectListHud's guard for why this (and editControl)
                                    // needs to suppress resyncs while set
@@ -314,6 +358,7 @@ static void RenderProjectListHud(HWND hud, ProjectListHudState* state);
 static void SyncUsageStrip(HWND hud, ProjectListHudState* state);
 static void PaintDragGhost(ProjectListHudState* state);
 static void MoveDragGhost(ProjectListHudState* state);
+static void SyncItemTooltip(HWND hud, ProjectListHudState* state, bool afterDelay = false);
 
 // True if a visible window sits in front of the HUD in z-order and
 // overlaps it. The HUD is topmost, so only another topmost window can --
@@ -841,14 +886,28 @@ static void OpenPathInExplorer(const std::wstring& path) {
     }
 }
 
-// Appends a configured assistant profile to `m` as item
-// `id`, with its icon (see ShowsProfileIcon).
-static void AppendProfileMenuItem(HMENU m, UINT id, const std::wstring& profile) {
-    AppendMenuW(m, MF_STRING, id, ProfileMenuText(profile).c_str());
+// Puts configured assistant profile `profile`'s icon (see ShowsProfileIcon)
+// on the item last appended to `m`.
+static void SetProfileMenuIcon(HMENU m, const std::wstring& profile) {
     MENUITEMINFOW mii = {sizeof(mii)};
     mii.fMask = MIIM_BITMAP;
     mii.hbmpItem = GetProfileMenuBitmap(profile);
     if (mii.hbmpItem) SetMenuItemInfoW(m, GetMenuItemCount(m) - 1, TRUE, &mii);
+}
+
+// Appends a configured assistant profile to `m` as item
+// `id`, with its icon.
+static void AppendProfileMenuItem(HMENU m, UINT id, const std::wstring& profile) {
+    AppendMenuW(m, MF_STRING, id, ProfileMenuText(profile).c_str());
+    SetProfileMenuIcon(m, profile);
+}
+
+// The same, except the profile expands to `sub` on hover instead of carrying
+// a command of its own -- for an account whose launch still needs a choice
+// made underneath it (see AppendStartCliMenu).
+static void AppendProfileSubmenu(HMENU m, HMENU sub, const std::wstring& profile) {
+    AppendMenuW(m, MF_POPUP, (UINT_PTR)sub, ProfileMenuText(profile).c_str());
+    SetProfileMenuIcon(m, profile);
 }
 
 // Appends the AI CLI launch entry, named `text` (e.g. L"Start AI CLI",
@@ -861,9 +920,9 @@ static void AppendProfileMenuItem(HMENU m, UINT id, const std::wstring& profile)
 // the terminal (see ai_cli.h). Command ids are `base + the account's index
 // in cliProfiles`, and plain `base` for the account-less item.
 // `separatorAfter` adds a trailing separator (for an entry that is its own
-// group), `boldFirst` marks the first account as the submenu's default item.
+// group).
 static void AppendCliMenu(HMENU menu, UINT base, const std::vector<std::wstring>& cliProfiles, const wchar_t* text,
-                          bool grayed, bool separatorAfter, bool boldFirst) {
+                          bool grayed, bool separatorAfter) {
     if (cliProfiles.empty()) {
         AppendMenuW(menu, MF_STRING | (grayed ? MF_GRAYED : 0), base, text);
     } else if (grayed) {
@@ -875,10 +934,545 @@ static void AppendCliMenu(HMENU menu, UINT base, const std::vector<std::wstring>
         for (size_t slot = 0; slot < cliProfiles.size(); slot++) {
             AppendProfileMenuItem(cliMenu, base + (UINT)slot, cliProfiles[slot]);
         }
-        if (boldFirst) SetMenuDefaultItem(cliMenu, base, FALSE);
         AppendMenuW(menu, MF_POPUP, (UINT_PTR)cliMenu, text);
     }
     if (separatorAfter) AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+}
+
+// Asks for a folder with the shell's own folder picker, shown modally over
+// `owner`. False means the user cancelled, or the dialog couldn't be put up
+// at all -- either way nothing is launched, so the two aren't worth
+// distinguishing to the caller; a real failure is logged.
+static bool PickFolder(HWND owner, std::wstring& outFolder) {
+    // The hub's thread doesn't otherwise use COM, so the apartment is
+    // entered for the dialog and left again afterwards. RPC_E_CHANGED_MODE
+    // means something already entered it in the other mode, which the dialog
+    // is fine with -- but it isn't ours to uninitialize then.
+    HRESULT init = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    if (FAILED(init) && init != RPC_E_CHANGED_MODE) {
+        LogWarn(L"folder picker: CoInitializeEx failed, hr=0x%08lX", (unsigned long)init);
+        return false;
+    }
+    bool picked = false;
+    IFileOpenDialog* dialog = nullptr;
+    HRESULT hr = CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog));
+    if (SUCCEEDED(hr) && dialog) {
+        DWORD options = 0;
+        // FOS_FORCEFILESYSTEM keeps the result to something a working
+        // directory can actually be set to: without it the picker also
+        // offers virtual places (Libraries, a phone, Quick Access) that have
+        // no filesystem path at all.
+        if (SUCCEEDED(dialog->GetOptions(&options))) {
+            dialog->SetOptions(options | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST);
+        }
+        dialog->SetTitle(L"Select Working Directory");
+        hr = dialog->Show(owner);
+        if (SUCCEEDED(hr)) {
+            IShellItem* item = nullptr;
+            if (SUCCEEDED(dialog->GetResult(&item)) && item) {
+                PWSTR path = nullptr;
+                if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &path)) && path) {
+                    outFolder = path;
+                    CoTaskMemFree(path);
+                    picked = true;
+                }
+                item->Release();
+            }
+        } else if (hr != HRESULT_FROM_WIN32(ERROR_CANCELLED)) {
+            LogWarn(L"folder picker: IFileOpenDialog::Show failed, hr=0x%08lX", (unsigned long)hr);
+        }
+        dialog->Release();
+    } else {
+        LogWarn(L"folder picker: CoCreateInstance(FileOpenDialog) failed, hr=0x%08lX", (unsigned long)hr);
+    }
+    if (SUCCEEDED(init)) CoUninitialize();
+    return picked;
+}
+
+// Appends the "+" button's "Start AI CLI" entry to `menu`. Unlike
+// AppendCliMenu's launches, which have a project folder to run the session
+// in, a fresh session has no project and so no folder either -- so every
+// leaf here is that choice: the user profile folder (what this launch has
+// always used -- see ai_cli.h) or one picked with the shell's folder dialog.
+// Each account in `cliProfiles` therefore expands to those two, with the
+// first account bolded as before; with no such account they sit directly
+// under "Start AI CLI" and launch the first provider's CLI on whatever
+// account the environment selects. Command ids are `base + the account's
+// index in cliProfiles * stride` for the user profile folder and one past
+// that for a picked folder, so `stride` must be at least 2.
+static void AppendStartCliMenu(HMENU menu, UINT base, UINT stride, const std::vector<std::wstring>& cliProfiles) {
+    auto appendChoices = [](HMENU m, UINT id) {
+        AppendMenuW(m, MF_STRING, id, L"Use User Profile as Working Directory");
+        AppendMenuW(m, MF_STRING, id + 1, L"Select Working Directory...");
+        SetMenuDefaultItem(m, id, FALSE);
+    };
+    HMENU cliMenu = CreatePopupMenu();
+    if (cliProfiles.empty()) {
+        appendChoices(cliMenu, base);
+    } else {
+        for (size_t slot = 0; slot < cliProfiles.size(); slot++) {
+            HMENU choices = CreatePopupMenu();
+            appendChoices(choices, base + (UINT)slot * stride);
+            AppendProfileSubmenu(cliMenu, choices, cliProfiles[slot]);
+        }
+        SetMenuDefaultItem(cliMenu, 0, TRUE); // by position: an account is a submenu now, so it has no id
+    }
+    AppendMenuW(menu, MF_POPUP, (UINT_PTR)cliMenu, L"Start AI CLI");
+}
+
+// Loads Msftedit.dll once, which is what registers the Rich Edit 4.1 window
+// class. Without it CreateWindowExW(MSFTEDIT_CLASS, ...) just fails, so the
+// note popover falls back to a plain EDIT (no link detection).
+static bool EnsureRichEditLoaded() {
+    static bool tried = false, loaded = false;
+    if (!tried) {
+        tried = true;
+        loaded = LoadLibraryW(L"Msftedit.dll") != nullptr;
+        if (!loaded) LogWarn(L"hud note: Msftedit.dll wouldn't load, lastError=%lu -- links disabled", GetLastError());
+    }
+    return loaded;
+}
+
+// Line breaks, one way and the other. Rich Edit stores a break as a lone CR
+// and a plain EDIT as CRLF; notes.ini holds LF (see project_note.h), and
+// SaveNoteNow compares against noteSavedText, so everything outside the
+// control works in LF and converts at the boundary. Without this a note
+// would come back from a Rich Edit with its newlines changed, so every
+// reopen would look modified and rewrite the file.
+static std::wstring NewlinesToLf(const std::wstring& text) {
+    std::wstring out;
+    out.reserve(text.size());
+    for (size_t i = 0; i < text.size(); i++) {
+        if (text[i] == L'\r') {
+            if (i + 1 < text.size() && text[i + 1] == L'\n') i++;
+            out += L'\n';
+        } else {
+            out += text[i];
+        }
+    }
+    return out;
+}
+
+static std::wstring LfToCrLf(const std::wstring& text) {
+    std::wstring out;
+    out.reserve(text.size() + text.size() / 8);
+    for (wchar_t c : text) {
+        if (c == L'\n') out += L"\r\n";
+        else if (c != L'\r') out += c;
+    }
+    return out;
+}
+
+// The full text of the note's text box, however long, normalized to LF into
+// `out`. False means the text could not be read at all, which is NOT the same
+// as the note being empty: a caller that treated a failed read as an empty
+// note would save that over what the user actually typed. Every caller
+// therefore has to check, and none may fall back to "".
+//
+// GetWindowTextLengthW is deliberately not used for the Rich Edit case: for a
+// Rich Edit it is documented as an estimate that can come back *under* the
+// real length, and sizing the buffer from it would truncate the note on save.
+// EM_GETTEXTLENGTHEX with GTL_PRECISE|GTL_NUMCHARS gives the exact character
+// count (a negative return is an error, not a length), and EM_GETTEXTEX fills
+// a buffer of that size.
+static bool NoteTextOf(HWND edit, bool rich, std::wstring& out) {
+    out.clear();
+    if (!edit) return false;
+    if (rich) {
+        GETTEXTLENGTHEX gtl = {};
+        gtl.flags = GTL_PRECISE | GTL_NUMCHARS;
+        gtl.codepage = 1200; // Unicode
+        LONG len = (LONG)SendMessageW(edit, EM_GETTEXTLENGTHEX, (WPARAM)&gtl, 0);
+        if (len < 0) return false;
+        if (len == 0) return true;
+        std::vector<wchar_t> buf((size_t)len + 1, L'\0');
+        GETTEXTEX gt = {};
+        gt.cb = (DWORD)((len + 1) * sizeof(wchar_t));
+        gt.flags = GT_DEFAULT; // breaks come back as lone CRs, which NewlinesToLf folds
+        gt.codepage = 1200;
+        LONG got = (LONG)SendMessageW(edit, EM_GETTEXTEX, (WPARAM)&gt, (LPARAM)buf.data());
+        if (got <= 0) return false; // len said there was text, so nothing copied is a failure
+        out = NewlinesToLf(std::wstring(buf.data(), (size_t)got));
+        return true;
+    }
+    int len = GetWindowTextLengthW(edit);
+    if (len <= 0) return true; // a plain EDIT has no failure to distinguish here
+    std::vector<wchar_t> buf((size_t)len + 1, L'\0');
+    int got = GetWindowTextW(edit, buf.data(), len + 1);
+    if (got <= 0) return false;
+    out = NewlinesToLf(std::wstring(buf.data(), (size_t)got));
+    return true;
+}
+
+// Opens a link clicked in a note. Only http/https go to the browser, plus a
+// bare "www." host Rich Edit detected, which gets https:// put in front --
+// everything else a URL detector might hand over (file:, and whatever
+// scheme some other handler has claimed) is left alone rather than handed to
+// ShellExecute, which would launch it. A note is the user's own text, but
+// "open whatever this says" is still a bigger promise than this needs to
+// make.
+static void OpenNoteLink(const std::wstring& link) {
+    std::wstring url = link;
+    while (!url.empty() && (url.back() == L' ' || url.back() == L'\t' || url.back() == L'\r' || url.back() == L'\n')) {
+        url.pop_back();
+    }
+    bool http = _wcsnicmp(url.c_str(), L"http://", 7) == 0 || _wcsnicmp(url.c_str(), L"https://", 8) == 0;
+    if (!http && _wcsnicmp(url.c_str(), L"www.", 4) == 0) {
+        url = L"https://" + url;
+        http = true;
+    }
+    if (!http) {
+        Log(L"hud note: ignored a non-web link [%ls]", link.c_str());
+        return;
+    }
+    Log(L"hud note: opening [%ls]", url.c_str());
+    HINSTANCE result = ShellExecuteW(nullptr, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    if ((INT_PTR)result <= 32) LogWarn(L"hud note: couldn't open [%ls], result=%lld", url.c_str(), (long long)(INT_PTR)result);
+}
+
+// The text a Rich Edit link notification covers (ENLINK::chrg), which is the
+// URL itself -- the control works out where it starts and ends.
+static std::wstring LinkTextInRange(HWND edit, CHARRANGE range) {
+    if (range.cpMax <= range.cpMin) return std::wstring();
+    size_t count = (size_t)(range.cpMax - range.cpMin);
+    std::vector<wchar_t> buf(count + 1, L'\0');
+    TEXTRANGEW tr = {};
+    tr.chrg = range;
+    tr.lpstrText = buf.data();
+    SendMessageW(edit, EM_GETTEXTRANGE, 0, (LPARAM)&tr);
+    return std::wstring(buf.data());
+}
+
+// Writes the note popover's current text for its project, unless nothing has
+// changed since the last write. Called on the autosave timer, whenever the
+// popover is deactivated, and when it closes. A failed write deliberately
+// leaves noteSavedText alone, so the text still counts as unsaved and the
+// next attempt (or the close path, which refuses to throw it away) retries.
+static void SaveNoteNow(ProjectListHudState* state) {
+    if (!state || !state->noteWindow || !state->noteEdit || state->noteKey.empty()) return;
+    KillTimer(state->noteWindow, kNoteSaveTimerId);
+    std::wstring text;
+    if (!NoteTextOf(state->noteEdit, state->noteRich, text)) {
+        // Reading failed, so there is nothing trustworthy to write. Saving
+        // anything here would overwrite the note with whatever the failed
+        // read produced.
+        LogWarn(L"hud note: couldn't read the note box for [%ls] -- not saving over it", state->noteKey.c_str());
+        return;
+    }
+    if (text == state->noteSavedText) return;
+    if (!SaveProjectNote(state->noteKey, text)) {
+        LogWarn(L"hud note: couldn't save the note for [%ls] -- keeping it unsaved and retrying",
+                state->noteKey.c_str());
+        return;
+    }
+    state->noteSavedText = text;
+}
+
+// Records the popover's current size as the one to reopen at, in memory and
+// on disk. Skipped while minimized/maximized, whose rect isn't a size the
+// user chose to come back to.
+static void RememberNoteSize(HWND note, ProjectListHudState* state) {
+    RECT r;
+    if (!state || IsIconic(note) || IsZoomed(note) || !GetWindowRect(note, &r)) return;
+    state->noteWidth = (int)(r.right - r.left);
+    state->noteHeight = (int)(r.bottom - r.top);
+    SaveNotePopoverSize(state->noteWidth, state->noteHeight);
+}
+
+// Text box filling the popover, Close button in the bottom-right corner.
+static void LayoutNoteWindow(HWND note, ProjectListHudState* state) {
+    RECT rc;
+    GetClientRect(note, &rc);
+    int buttonTop = (int)rc.bottom - kNotePad - kNoteButtonHeight;
+    if (state->noteEdit) {
+        MoveWindow(state->noteEdit, kNotePad, kNotePad, std::max(0, (int)rc.right - 2 * kNotePad),
+                   std::max(0, buttonTop - 2 * kNotePad), TRUE);
+    }
+    HWND button = GetDlgItem(note, kNoteCloseButtonId);
+    if (button) {
+        MoveWindow(button, (int)rc.right - kNotePad - kNoteButtonWidth, buttonTop, kNoteButtonWidth,
+                   kNoteButtonHeight, TRUE);
+    }
+}
+
+// Same WNDPROC swap as AliasEditSubclassProc, for the note's text box: the
+// only key it needs to intercept is Escape (the EDIT would otherwise just
+// swallow it), which closes the popover like the Close button. Enter is left
+// alone -- ES_WANTRETURN means it inserts a newline, which is the whole
+// point of a multiline note.
+static LRESULT CALLBACK NoteEditSubclassProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    WNDPROC origProc = (WNDPROC)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+    if (msg == WM_KEYDOWN && wParam == VK_ESCAPE) {
+        PostMessageW(GetParent(hwnd), WM_CLOSE, 0, 0);
+        return 0;
+    }
+    return CallWindowProcW(origProc, hwnd, msg, wParam, lParam);
+}
+
+// The note popover: GWLP_USERDATA is the HUD's state, whose note* fields it
+// owns for as long as it exists.
+static LRESULT CALLBACK ProjectNoteWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    ProjectListHudState* state = (ProjectListHudState*)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+    switch (msg) {
+        case WM_COMMAND:
+            if (!state) break;
+            if (HIWORD(wParam) == EN_CHANGE && (HWND)lParam == state->noteEdit) {
+                // Restarted on every keystroke, so the write lands once the
+                // user pauses rather than once per character.
+                SetTimer(hwnd, kNoteSaveTimerId, kNoteSaveDelayMs, nullptr);
+                return 0;
+            }
+            if (LOWORD(wParam) == kNoteCloseButtonId) {
+                PostMessageW(hwnd, WM_CLOSE, 0, 0);
+                return 0;
+            }
+            break;
+        case WM_NOTIFY: {
+            // Ctrl+left-click on a detected URL opens it in the browser.
+            // Rich Edit would follow a plain click too, but Ctrl+click is
+            // what this is asked to do (and what an editor does), so a bare
+            // click is left to place the caret as anywhere else in the text.
+            // Every other EN_LINK message (WM_SETCURSOR above all, which is
+            // what puts the hand cursor over a link) falls through to the
+            // default handling.
+            if (!state || !state->noteRich) break;
+            NMHDR* hdr = (NMHDR*)lParam;
+            if (!hdr || hdr->code != EN_LINK || hdr->hwndFrom != state->noteEdit) break;
+            ENLINK* link = (ENLINK*)lParam;
+            if (link->msg != WM_LBUTTONDOWN || (GetKeyState(VK_CONTROL) & 0x8000) == 0) break;
+            OpenNoteLink(LinkTextInRange(state->noteEdit, link->chrg));
+            return 1; // handled: don't also start a selection drag from the click
+        }
+        case WM_TIMER:
+            if (wParam == kNoteSaveTimerId) {
+                SaveNoteNow(state);
+                return 0;
+            }
+            break;
+        case WM_SIZE:
+            if (state) LayoutNoteWindow(hwnd, state);
+            return 0;
+        case WM_EXITSIZEMOVE:
+            // Persisted as soon as the drag ends rather than only on close,
+            // so a size the user just chose isn't lost if the app never gets
+            // a clean shutdown.
+            if (state) RememberNoteSize(hwnd, state);
+            return 0;
+        case WM_GETMINMAXINFO: {
+            // The text box and Close button need a floor to lay out in.
+            MINMAXINFO* mmi = (MINMAXINFO*)lParam;
+            mmi->ptMinTrackSize.x = kNoteMinWidth;
+            mmi->ptMinTrackSize.y = kNoteMinHeight;
+            return 0;
+        }
+        case WM_ACTIVATE:
+            // Switching away is the other moment the text has to be safe,
+            // not just the idle timer: the user may click straight into
+            // another app and never come back to this window.
+            if (LOWORD(wParam) == WA_INACTIVE) SaveNoteNow(state);
+            else if (state && state->noteEdit) SetFocus(state->noteEdit);
+            return 0;
+        case WM_CLOSE: {
+            SaveNoteNow(state);
+            // Still unsaved means the write failed, or the box couldn't be
+            // read to write from (see SaveNoteNow). Either way the text would
+            // go with the window, so ask instead of discarding it quietly --
+            // and ask rather than simply refusing, so a popover that can't be
+            // saved for any reason still can't trap the user in it. Keeping
+            // it open is the default button.
+            std::wstring text;
+            bool unsaved = state && state->noteEdit &&
+                           (!NoteTextOf(state->noteEdit, state->noteRich, text) || text != state->noteSavedText);
+            if (unsaved) {
+                int answer = MessageBoxW(hwnd,
+                                         L"This note couldn't be saved to notes.ini.\r\n\r\n"
+                                         L"Cancel keeps the popover open so you can copy the text out. "
+                                         L"OK closes it and discards what isn't saved.",
+                                         L"Note not saved", MB_OKCANCEL | MB_ICONWARNING | MB_DEFBUTTON2);
+                if (answer != IDOK) return 0;
+                LogWarn(L"hud note: closed [%ls] with unsaved text, at the user's choice", state->noteKey.c_str());
+            }
+            DestroyWindow(hwnd);
+            return 0;
+        }
+        case WM_DESTROY:
+            if (state) {
+                SaveNoteNow(state); // reached without WM_CLOSE when the HUD itself goes away
+                KillTimer(hwnd, kNoteSaveTimerId);
+                RememberNoteSize(hwnd, state);
+                state->noteWindow = nullptr;
+                state->noteEdit = nullptr;
+                state->noteRich = false;
+                state->noteKey.clear();
+                state->noteSavedText.clear();
+                if (state->noteFont) {
+                    DeleteObject(state->noteFont);
+                    state->noteFont = nullptr;
+                }
+            }
+            return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wParam, lParam);
+}
+
+static void RegisterProjectNoteClass(HINSTANCE hInstance) {
+    static bool registered = false;
+    if (registered) return;
+
+    WNDCLASSW wc = {};
+    wc.lpfnWndProc = ProjectNoteWndProc;
+    wc.hInstance = hInstance;
+    wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
+    wc.lpszClassName = kProjectNoteClassName;
+    RegisterClassW(&wc);
+    registered = true;
+}
+
+// Opens the note popover for item `index`: one large text box for whatever
+// the user wants to keep against this project, and a Close button. There is
+// no Save button and nothing to press -- the text is written by itself
+// kNoteSaveDelayMs after the last keystroke, again whenever the popover is
+// deactivated, and again when it closes, and a write that fails blocks the
+// close instead of losing the text (see SaveNoteNow and WM_CLOSE).
+//
+// The note is stored against the item's alias key (see project_note.h), the
+// same key as its alias and its drag-order slot, so it follows the
+// folder/repo across window and app restarts. Only one popover exists at a
+// time: opening it for another item saves and closes the previous one first.
+//
+// An owned top-level window, like the alias edit box, rather than anything
+// the HUD draws itself -- the HUD paints via UpdateLayeredWindow, which
+// child controls don't reliably composite over (see BeginAliasEditBox).
+static void ShowNoteEditor(HWND hud, ProjectListHudState* state, int index) {
+    if (!state || index < 0 || index >= (int)state->entries.size()) return;
+    const ProjectListHudEntry& entry = state->entries[index];
+    if (entry.aliasKey.empty()) return;
+
+    if (state->noteWindow) {
+        if (state->noteKey == entry.aliasKey) { // already open for this project -- just raise it
+            RequestForeground(state->noteWindow, FocusTargetKind::OwnUi, L"hud-note");
+            return;
+        }
+        DestroyWindow(state->noteWindow); // WM_DESTROY saves it and clears the note* fields
+    }
+
+    // Size, in order of preference: where the user left it this run, the
+    // size saved from an earlier run, then the default.
+    int width = kNoteDefaultWidth, height = kNoteDefaultHeight;
+    if (state->noteWidth > 0 && state->noteHeight > 0) {
+        width = state->noteWidth;
+        height = state->noteHeight;
+    } else {
+        NotePopoverSize saved = LoadNotePopoverSize();
+        if (saved.found) {
+            width = saved.width;
+            height = saved.height;
+        }
+    }
+
+    // Centred over the item it belongs to and sitting just above the band,
+    // clamped into that monitor's work area so it can't open off-screen or
+    // under the taskbar.
+    RECT anchor = {state->x, state->y, state->x + 1, state->y + 1};
+    if (index < (int)state->itemRects.size()) {
+        const RECT& item = state->itemRects[index];
+        anchor = {state->x + item.left, state->y + item.top, state->x + item.right, state->y + item.bottom};
+    }
+    int x = (int)((anchor.left + anchor.right) / 2) - width / 2;
+    int y = (int)anchor.top - height - kProjectListGap;
+    MONITORINFO mi = {sizeof(mi)};
+    HMONITOR mon = MonitorFromRect(&anchor, MONITOR_DEFAULTTONEAREST);
+    if (mon && GetMonitorInfoW(mon, &mi)) {
+        // A size saved on a bigger monitor mustn't open off the edge of this one.
+        width = ClampInt(width, kNoteMinWidth, std::max(kNoteMinWidth, (int)(mi.rcWork.right - mi.rcWork.left)));
+        height = ClampInt(height, kNoteMinHeight, std::max(kNoteMinHeight, (int)(mi.rcWork.bottom - mi.rcWork.top)));
+        x = (int)((anchor.left + anchor.right) / 2) - width / 2;
+        y = (int)anchor.top - height - kProjectListGap;
+        x = ClampInt(x, (int)mi.rcWork.left, std::max((int)mi.rcWork.left, (int)mi.rcWork.right - width));
+        y = ClampInt(y, (int)mi.rcWork.top, std::max((int)mi.rcWork.top, (int)mi.rcWork.bottom - height));
+    }
+
+    HINSTANCE hInstance = (HINSTANCE)GetWindowLongPtrW(hud, GWLP_HINSTANCE);
+    RegisterProjectNoteClass(hInstance);
+    std::wstring title = L"Note: " + entry.label;
+    HWND note = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, kProjectNoteClassName, title.c_str(),
+                                WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_CLIPCHILDREN, x, y, width,
+                                height, hud, nullptr, hInstance, nullptr);
+    if (!note) {
+        LogWarn(L"hud note: couldn't create the note popover, lastError=%lu", GetLastError());
+        return;
+    }
+    SetWindowLongPtrW(note, GWLP_USERDATA, (LONG_PTR)state);
+
+    // A Rich Edit, so URLs in the note are detected, drawn as links and
+    // clickable (see EM_AUTOURLDETECT below and the EN_LINK handler); a plain
+    // EDIT can't style part of its text at all. If Msftedit.dll isn't there,
+    // fall back to a plain EDIT: notes still work, just without links.
+    std::wstring existing = LoadProjectNote(entry.aliasKey);
+    std::wstring initial = LfToCrLf(existing);
+    const DWORD editStyle = WS_CHILD | WS_VISIBLE | WS_BORDER | WS_VSCROLL | WS_TABSTOP | ES_MULTILINE |
+                            ES_AUTOVSCROLL | ES_WANTRETURN | ES_NOHIDESEL;
+    bool rich = EnsureRichEditLoaded();
+    HWND edit = nullptr;
+    if (rich) {
+        edit = CreateWindowExW(0, MSFTEDIT_CLASS, nullptr, editStyle, 0, 0, 0, 0, note, nullptr, hInstance, nullptr);
+        if (!edit) {
+            LogWarn(L"hud note: Rich Edit box wouldn't be created, lastError=%lu -- falling back to a plain box",
+                    GetLastError());
+            rich = false;
+        }
+    }
+    if (!edit) {
+        edit = CreateWindowExW(0, L"EDIT", initial.c_str(), editStyle, 0, 0, 0, 0, note, nullptr, hInstance, nullptr);
+    }
+    if (!edit) {
+        LogWarn(L"hud note: couldn't create the note text box, lastError=%lu", GetLastError());
+        DestroyWindow(note);
+        return;
+    }
+    HWND button = CreateWindowExW(0, L"BUTTON", L"Close", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON, 0, 0, 0,
+                                  0, note, (HMENU)(UINT_PTR)kNoteCloseButtonId, hInstance, nullptr);
+
+    state->noteWindow = note;
+    state->noteEdit = edit;
+    state->noteRich = rich;
+    state->noteKey = entry.aliasKey;
+    state->noteSavedText = existing;
+    state->noteFont = CreateHudFont(std::max(14, state->fontSize + 1), FW_NORMAL);
+    SendMessageW(edit, WM_SETFONT, (WPARAM)state->noteFont, TRUE);
+    if (button) SendMessageW(button, WM_SETFONT, (WPARAM)state->noteFont, TRUE);
+    if (rich) {
+        // Order matters: raise the length cap and turn detection on before
+        // the text goes in, so a long note isn't clipped and its URLs are
+        // already marked up when it first appears. The event mask comes last
+        // -- a Rich Edit sends EN_CHANGE only when ENM_CHANGE asks for it
+        // (unlike a plain EDIT), which the autosave timer depends on, and
+        // setting it after the initial text keeps that text from counting as
+        // an edit.
+        SendMessageW(edit, EM_EXLIMITTEXT, 0, (LPARAM)kNoteTextLimit);
+        // Plain TRUE rather than AURL_ENABLEURL: that name is only declared
+        // at _RICHEDIT_VER 0x0800, and its value is the same 1 that has
+        // always meant "detect URLs" -- no reason to pull in the Windows 8
+        // declarations for a constant this already is.
+        SendMessageW(edit, EM_AUTOURLDETECT, TRUE, 0);
+        SetWindowTextW(edit, initial.c_str());
+        SendMessageW(edit, EM_SETEVENTMASK, 0, ENM_CHANGE | ENM_LINK);
+    } else {
+        SendMessageW(edit, EM_SETLIMITTEXT, 0, 0); // 0 means no limit for a multiline EDIT
+    }
+    SendMessageW(edit, EM_SETSEL, (WPARAM)initial.size(), (LPARAM)initial.size()); // caret at the end
+    SendMessageW(edit, EM_SCROLLCARET, 0, 0);
+
+    WNDPROC origProc = (WNDPROC)SetWindowLongPtrW(edit, GWLP_WNDPROC, (LONG_PTR)NoteEditSubclassProc);
+    SetWindowLongPtrW(edit, GWLP_USERDATA, (LONG_PTR)origProc);
+
+    LayoutNoteWindow(note, state);
+    ShowWindow(note, SW_SHOW);
+    RequestForeground(note, FocusTargetKind::OwnUi, L"hud-note");
+    SetFocus(edit);
+    Log(L"hud note: opened for [%ls], %zu existing chars, links %ls", entry.label.c_str(), existing.size(),
+        rich ? L"on" : L"off (plain box)");
 }
 
 static void ShowItemContextMenu(HWND hud, ProjectListHudState* state, int index, POINT screenPt) {
@@ -940,13 +1534,18 @@ static void ShowItemContextMenu(HWND hud, ProjectListHudState* state, int index,
     // nowhere to run is just a shell in the user's home folder, which the
     // "+" button's "Start AI CLI" already offers.
     if (hasPath || loading) {
-        AppendCliMenu(menu, kOpenCliBase, cliProfiles, L"Open in AI CLI", loading, true, false);
+        AppendCliMenu(menu, kOpenCliBase, cliProfiles, L"Open in AI CLI", loading, true);
         AppendMenuW(menu, itemFlags, 5, L"Copy Directory Path");
         AppendMenuW(menu, itemFlags, 6, L"Open Directory in File Explorer");
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     }
     // Enabled while loading, like Close Window: it needs only the window.
     AppendMenuW(menu, MF_STRING, 8, L"Fit to Screen");
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    // Free-text note kept against this project (see ShowNoteEditor).
+    // Disabled while loading for the same reason as the alias items: it's
+    // keyed by rawLabel, which may still change.
+    AppendMenuW(menu, itemFlags, 9, L"Note...");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, itemFlags, 1, L"Set Alias...");
     if (hasAlias || loading) AppendMenuW(menu, itemFlags, 2, L"Clear Alias");
@@ -967,6 +1566,7 @@ static void ShowItemContextMenu(HWND hud, ProjectListHudState* state, int index,
     // thing a user would naturally try) is right-click to open, then
     // left-click to pick an item -- TPM_RIGHTBUTTON would silently eat that.
     state->contextMenuOpen = true; // see UpdateProjectListHud's guard
+    SyncItemTooltip(hud, state);   // the menu covers the item; its tooltip shouldn't sit over the menu
     int cmd = TrackPopupMenu(menu, TPM_RETURNCMD, screenPt.x, screenPt.y, 0, hud, nullptr);
     state->contextMenuOpen = false;
     DestroyMenu(menu); // recursively destroys the Reopen As and Open in AI CLI submenus too
@@ -998,7 +1598,7 @@ static void ShowItemContextMenu(HWND hud, ProjectListHudState* state, int index,
         static const wchar_t* const kActions[] = {L"", L"Set Alias", L"Clear Alias", L"Add to Favourites",
                                                   L"Remove from Favourites", L"Copy Directory Path",
                                                   L"Open Directory in File Explorer", L"Close Window",
-                                                  L"Fit to Screen"};
+                                                  L"Fit to Screen", L"Note"};
         Log(L"hud item menu: [%ls] -> %ls", state->entries[index].label.c_str(),
             cmd < (int)(sizeof(kActions) / sizeof(kActions[0])) ? kActions[cmd] : L"?");
     }
@@ -1023,6 +1623,8 @@ static void ShowItemContextMenu(HWND hud, ProjectListHudState* state, int index,
         HWND target = state->entries[index].target;
         FitVSCodeWindowToScreen(target);
         RequestForeground(target, FocusTargetKind::ExternalWindow, L"hud-item-fit-to-screen");
+    } else if (cmd == 9) {
+        ShowNoteEditor(hud, state, index);
     }
 }
 
@@ -1100,9 +1702,11 @@ static void ShowNewWindowButtonMenu(HWND hud, ProjectListHudState* state, POINT 
     // kCopyPathBase + i, open in Explorer = kExplorerBase + i, open as profile
     // slot j = kOpenAsBase + i*kOpenAsStride + j, open in the AI CLI as
     // profile slot j = kOpenCliBase + i*kOpenAsStride + j; start as profile
-    // slot j = kStartAsBase + j and start the AI CLI as profile slot j =
-    // kStartCliBase + j, both well above any project's -- decoded back on
-    // return below, highest base first. Profile slots index only the
+    // slot j = kStartAsBase + j and start the AI CLI as profile slot j in
+    // its user profile folder = kStartCliBase + j*kStartCliStride (one past
+    // that for a folder picked instead -- see AppendStartCliMenu), both well
+    // above any project's -- decoded back on return below, highest base
+    // first. Profile slots index only the
     // configured accounts, and the AI CLI's only those of them whose
     // provider CLI is installed (see AiCliProfileIds), so a project's
     // kOpenAsBase slot j and its kOpenCliBase slot j need not be the same
@@ -1111,7 +1715,7 @@ static void ShowNewWindowButtonMenu(HWND hud, ProjectListHudState* state, POINT 
     const UINT kCopyPathBase = 0xC00, kExplorerBase = 0x1000;
     const UINT kOpenAsBase = 0x2000, kOpenAsStride = 16; // ten configured accounts
     const UINT kOpenCliBase = 0x4000; // same stride as kOpenAsBase
-    const UINT kStartAsBase = 0x8000, kStartCliBase = 0x9000;
+    const UINT kStartAsBase = 0x8000, kStartCliBase = 0x9000, kStartCliStride = 2;
     HMENU menu = CreatePopupMenu();
     if (profiles.empty()) {
         AppendMenuW(menu, MF_STRING, kStartAsBase, L"Start VS Code");
@@ -1124,8 +1728,10 @@ static void ShowNewWindowButtonMenu(HWND hud, ProjectListHudState* state, POINT 
         AppendMenuW(menu, MF_POPUP, (UINT_PTR)startMenu, L"Start VS Code");
     }
     // Same group as "Start VS Code": both start a fresh session with no
-    // project, one as a window and one as a terminal CLI.
-    AppendCliMenu(menu, kStartCliBase, cliProfiles, L"Start AI CLI", false, false, true);
+    // project, one as a window and one as a terminal CLI. With no project
+    // there's no folder to run it in either, so each account expands once
+    // more to which working directory to use -- see AppendStartCliMenu.
+    AppendStartCliMenu(menu, kStartCliBase, kStartCliStride, cliProfiles);
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
 
     auto appendProjects = [&](size_t first, size_t last, const wchar_t* title, const wchar_t* emptyText) {
@@ -1143,7 +1749,7 @@ static void ShowNewWindowButtonMenu(HWND hud, ProjectListHudState* state, POINT 
                 }
                 AppendMenuW(sub, MF_POPUP, (UINT_PTR)asMenu, L"Open in New Window As");
             }
-            AppendCliMenu(sub, kOpenCliBase + (UINT)i * kOpenAsStride, cliProfiles, L"Open in AI CLI", false, false,
+            AppendCliMenu(sub, kOpenCliBase + (UINT)i * kOpenAsStride, cliProfiles, L"Open in AI CLI", false,
                           false);
             AppendMenuW(sub, MF_SEPARATOR, 0, nullptr);
             AppendMenuW(sub, MF_STRING, kCopyPathBase + (UINT)i, L"Copy Directory Path");
@@ -1164,6 +1770,7 @@ static void ShowNewWindowButtonMenu(HWND hud, ProjectListHudState* state, POINT 
 
     RequestForeground(hud, FocusTargetKind::OwnUi, L"new-window-button-menu");
     state->contextMenuOpen = true; // see UpdateProjectListHud's guard
+    SyncItemTooltip(hud, state);   // the menu covers the item; its tooltip shouldn't sit over the menu
     int cmd = TrackPopupMenu(menu, TPM_RETURNCMD, screenPt.x, screenPt.y, 0, hud, nullptr);
     state->contextMenuOpen = false;
     DestroyMenu(menu); // recursively destroys the Start VS Code, Start AI CLI, Favourites, Recent, per-project,
@@ -1171,10 +1778,31 @@ static void ShowNewWindowButtonMenu(HWND hud, ProjectListHudState* state, POINT 
 
     if (cmd <= 0) return;
     if (cmd >= (int)kStartCliBase) {
-        size_t slot = (size_t)(cmd - (int)kStartCliBase);
+        size_t slot = (size_t)(cmd - (int)kStartCliBase) / kStartCliStride;
+        bool pickFolder = (UINT)(cmd - (int)kStartCliBase) % kStartCliStride != 0;
         if (!cliProfiles.empty() && slot >= cliProfiles.size()) return;
-        OpenAiCliSession(L"", L"hud-new-window-button-ai-cli",
-                         cliProfiles.empty() ? std::wstring() : cliProfiles[slot]);
+        std::wstring profile = cliProfiles.empty() ? std::wstring() : cliProfiles[slot];
+        // An empty folder is what OpenAiCliSession already falls back to the
+        // user profile folder for, so that choice needs nothing here.
+        std::wstring folder;
+        if (pickFolder) {
+            // Held over the dialog for the same reason as over the menu: it
+            // pumps this app's timers while it's up, and a resync behind it
+            // would re-assert the hub topmost over it (see
+            // UpdateProjectListHud's guard).
+            state->contextMenuOpen = true;
+            bool chose = PickFolder(hud, folder);
+            state->contextMenuOpen = false;
+            if (!chose) {
+                Log(L"hud new window menu: Start AI CLI as [%ls] -- no working directory chosen",
+                    ProfileName(profile).c_str());
+                return;
+            }
+        }
+        OpenAiCliSession(folder,
+                         pickFolder ? L"hud-new-window-button-ai-cli-chosen-folder"
+                                    : L"hud-new-window-button-ai-cli",
+                         profile);
         return;
     }
     if (cmd >= (int)kStartAsBase) {
@@ -1247,6 +1875,7 @@ static void EndReorderDrag(HWND hwnd, ProjectListHudState* state, int mouseX, in
     if (state->dragGhost) ShowWindow(state->dragGhost, SW_HIDE);
     RenderProjectListHud(hwnd, state);
     SetCursor(LoadCursorW(nullptr, ProjectListCursorForPoint(state, mouseX, mouseY)));
+    SyncItemTooltip(hwnd, state);
 }
 
 // Shared cleanup for ending a DragMove/DragResizeLeft/DragResizeRight, same
@@ -1256,48 +1885,72 @@ static void EndMoveResizeDrag(HWND hwnd, ProjectListHudState* state, int mouseX,
     if (GetCapture() == hwnd) ReleaseCapture();
     if (state->manualPosition) SaveHudPlacement(PlacementKey(state), state->x, state->manualItemWidth);
     SetCursor(LoadCursorW(nullptr, ProjectListCursorForPoint(state, mouseX, mouseY)));
+    SyncItemTooltip(hwnd, state);
+}
+
+// Shows the shared tooltip popup carrying `text`, left-aligned with
+// `anchor` (a screen rect -- the hovered ring group or item) and just above
+// it, on `source`'s behalf. Empty `text` hides it, but only if `source` is
+// what's currently showing: the rings' strip and the HUD track their own
+// hovers in separate windows, so neither may take the popup away from the
+// other.
+static void ShowHudTooltip(ProjectListHudState* state, ProjectListHudState::TooltipSource source,
+                           const std::wstring& text, const RECT& anchor) {
+    if (!state || !state->hudTooltip) return;
+    if (text.empty()) {
+        if (state->hudTooltipSource != source) return;
+        ShowWindow(state->hudTooltip, SW_HIDE);
+        state->hudTooltipSource = ProjectListHudState::TooltipNone;
+        state->hudTooltipText.clear();
+        return;
+    }
+    if (source == state->hudTooltipSource && text == state->hudTooltipText &&
+        EqualRect(&anchor, &state->hudTooltipAnchor)) {
+        return;
+    }
+    state->hudTooltipText = text;
+
+    if (!state->hudTooltipFont || state->hudTooltipFontSize != state->fontSize) {
+        if (state->hudTooltipFont) DeleteObject(state->hudTooltipFont);
+        state->hudTooltipFontSize = state->fontSize;
+        state->hudTooltipFont = CreateHudFont(state->fontSize, FW_NORMAL);
+    }
+    HDC dc = GetDC(nullptr);
+    HFONT oldFont = (HFONT)SelectObject(dc, state->hudTooltipFont);
+    RECT textRect = {0, 0, 0, 0};
+    DrawTextW(dc, state->hudTooltipText.c_str(), (int)state->hudTooltipText.size(), &textRect,
+              DT_CALCRECT | DT_NOPREFIX);
+    SelectObject(dc, oldFont);
+    ReleaseDC(nullptr, dc);
+    int w = textRect.right + 2 * kHudTooltipPadX, h = textRect.bottom + 2 * kHudTooltipPadY;
+    int x = std::max((int)state->dockRect.left, std::min((int)anchor.left, (int)state->dockRect.right - w));
+    int y = anchor.top - h - kHudTooltipGap;
+    SetWindowPos(state->hudTooltip, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    InvalidateRect(state->hudTooltip, nullptr, TRUE);
+    state->hudTooltipSource = source;
+    state->hudTooltipAnchor = anchor;
 }
 
 // Shows the hovered usage ring group's tooltip just above it and keeps its
 // text current; hides it once no ring group is hovered.
 static void SyncUsageTooltip(HWND hud, ProjectListHudState* state) {
-    if (!state || !state->usageTooltip) return;
+    (void)hud; // the rings live in their own window, state->usageStrip
+    if (!state) return;
     int ring = state->usageStrip && IsWindowVisible(state->usageStrip) ? state->usageHoverRing : -1;
-    if (ring < 0 || ring >= (int)state->usageRings.size()) {
-        if (state->usageTooltipRing >= 0) ShowWindow(state->usageTooltip, SW_HIDE);
-        state->usageTooltipRing = -1;
-        state->usageTooltipText.clear();
+    if (ring < 0 || ring >= (int)state->usageRings.size() || ring >= (int)state->usageRingRects.size()) {
+        ShowHudTooltip(state, ProjectListHudState::TooltipRing, L"", RECT{});
         return;
     }
-    const std::wstring& text = state->usageRings[ring].tooltip;
-    if (ring == state->usageTooltipRing && text == state->usageTooltipText) return;
-    state->usageTooltipText = text;
-
-    if (!state->usageTooltipFont || state->usageTooltipFontSize != state->fontSize) {
-        if (state->usageTooltipFont) DeleteObject(state->usageTooltipFont);
-        state->usageTooltipFontSize = state->fontSize;
-        state->usageTooltipFont = CreateHudFont(state->fontSize, FW_NORMAL);
-    }
-    HDC dc = GetDC(nullptr);
-    HFONT oldFont = (HFONT)SelectObject(dc, state->usageTooltipFont);
-    RECT textRect = {0, 0, 0, 0};
-    DrawTextW(dc, text.c_str(), (int)text.size(), &textRect, DT_CALCRECT | DT_NOPREFIX);
-    SelectObject(dc, oldFont);
-    ReleaseDC(nullptr, dc);
-    int w = textRect.right + 2 * kUsageTooltipPadX, h = textRect.bottom + 2 * kUsageTooltipPadY;
     RECT strip;
     GetWindowRect(state->usageStrip, &strip);
     const RECT& r = state->usageRingRects[ring];
-    int x = std::max((int)state->dockRect.left, std::min((int)strip.left + (int)r.left, (int)state->dockRect.right - w));
-    int y = strip.top - h - 4;
-    SetWindowPos(state->usageTooltip, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
-    InvalidateRect(state->usageTooltip, nullptr, TRUE);
-    state->usageTooltipRing = ring;
+    RECT anchor = {strip.left + r.left, strip.top + r.top, strip.left + r.right, strip.top + r.bottom};
+    ShowHudTooltip(state, ProjectListHudState::TooltipRing, state->usageRings[ring].tooltip, anchor);
 }
 
-// The usage tooltip popup: GWLP_USERDATA is the HUD's state, whose
-// usageTooltipText/usageTooltipFont it paints. Never takes the mouse.
-static LRESULT CALLBACK UsageTooltipWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+// The tooltip popup: GWLP_USERDATA is the HUD's state, whose
+// hudTooltipText/hudTooltipFont it paints. Never takes the mouse.
+static LRESULT CALLBACK HudTooltipWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     switch (msg) {
         case WM_NCHITTEST:
             return HTTRANSPARENT;
@@ -1309,18 +1962,18 @@ static LRESULT CALLBACK UsageTooltipWndProc(HWND hwnd, UINT msg, WPARAM wParam, 
             const ProjectListHudState* state = (const ProjectListHudState*)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
             RECT rc;
             GetClientRect(hwnd, &rc);
-            HBRUSH bg = CreateSolidBrush(kUsageTooltipBackColor), border = CreateSolidBrush(kUsageTooltipBorderColor);
+            HBRUSH bg = CreateSolidBrush(kHudTooltipBackColor), border = CreateSolidBrush(kHudTooltipBorderColor);
             FillRect(dc, &rc, bg);
             FrameRect(dc, &rc, border);
             DeleteObject(bg);
             DeleteObject(border);
-            if (state && state->usageTooltipFont) {
-                HFONT oldFont = (HFONT)SelectObject(dc, state->usageTooltipFont);
+            if (state && state->hudTooltipFont) {
+                HFONT oldFont = (HFONT)SelectObject(dc, state->hudTooltipFont);
                 SetBkMode(dc, TRANSPARENT);
-                SetTextColor(dc, kUsageTooltipTextColor);
-                RECT textRect = {kUsageTooltipPadX, kUsageTooltipPadY, rc.right - kUsageTooltipPadX,
-                                 rc.bottom - kUsageTooltipPadY};
-                DrawTextW(dc, state->usageTooltipText.c_str(), (int)state->usageTooltipText.size(), &textRect,
+                SetTextColor(dc, kHudTooltipTextColor);
+                RECT textRect = {kHudTooltipPadX, kHudTooltipPadY, rc.right - kHudTooltipPadX,
+                                 rc.bottom - kHudTooltipPadY};
+                DrawTextW(dc, state->hudTooltipText.c_str(), (int)state->hudTooltipText.size(), &textRect,
                           DT_NOPREFIX);
                 SelectObject(dc, oldFont);
             }
@@ -1418,6 +2071,7 @@ static LRESULT CALLBACK ProjectListHudWndProc(HWND hwnd, UINT msg, WPARAM wParam
                     SetCapture(hwnd);
                     RenderProjectListHud(hwnd, state); // show the now-empty original slot immediately
                     PaintDragGhost(state); // paints + positions the floating item for the first time
+                    SyncItemTooltip(hwnd, state); // a drag has nothing to do with reading a label
                 }
             }
 
@@ -1513,6 +2167,7 @@ static LRESULT CALLBACK ProjectListHudWndProc(HWND hwnd, UINT msg, WPARAM wParam
                     else ActivateProjectListItem(state, hoverIndex, L"hud-hover");
                 }
             }
+            SyncItemTooltip(hwnd, state);
             SetCursor(LoadCursorW(nullptr, ProjectListCursorForPoint(state, mouseX, mouseY)));
             if (!state->trackingMouseLeave) {
                 TRACKMOUSEEVENT tme = {};
@@ -1537,6 +2192,7 @@ static LRESULT CALLBACK ProjectListHudWndProc(HWND hwnd, UINT msg, WPARAM wParam
                 GetCursorPos(&state->dragStart);
                 GetWindowRect(hwnd, &state->dragStartRect);
                 SetCapture(hwnd);
+                SyncItemTooltip(hwnd, state);
                 SetCursor(LoadCursorW(nullptr, state->dragMode == ProjectListHudState::DragMove ? IDC_SIZEALL : IDC_SIZEWE));
             } else if (state) {
                 // The action buttons (hit-tested as sentinel indices from
@@ -1613,6 +2269,12 @@ static LRESULT CALLBACK ProjectListHudWndProc(HWND hwnd, UINT msg, WPARAM wParam
             }
             return 0;
         case WM_TIMER:
+            if (wParam == kItemTooltipTimerId && state) {
+                KillTimer(hwnd, kItemTooltipTimerId);
+                state->itemTooltipPending = false;
+                SyncItemTooltip(hwnd, state, true);
+                return 0;
+            }
             if (wParam == kClaudePulseTimerId && state) {
                 RenderProjectListHud(hwnd, state);
                 bool ringPulsing = std::any_of(state->usageRings.begin(), state->usageRings.end(),
@@ -1628,6 +2290,7 @@ static LRESULT CALLBACK ProjectListHudWndProc(HWND hwnd, UINT msg, WPARAM wParam
                 if (state->hoverIndex != -1) {
                     state->hoverIndex = -1;
                     RenderProjectListHud(hwnd, state);
+                    SyncItemTooltip(hwnd, state);
                 }
                 EndProjectListHoverFocus(state, true);
             }
@@ -1708,10 +2371,11 @@ static LRESULT CALLBACK ProjectListHudWndProc(HWND hwnd, UINT msg, WPARAM wParam
             if (state && state->docked) UnregisterAppBar(hwnd);
             break;
         case WM_NCDESTROY:
+            if (state && state->noteWindow) DestroyWindow(state->noteWindow);
             if (state && state->dragGhost) DestroyWindow(state->dragGhost);
-            if (state && state->usageTooltip) DestroyWindow(state->usageTooltip);
+            if (state && state->hudTooltip) DestroyWindow(state->hudTooltip);
             if (state && state->usageStrip) DestroyWindow(state->usageStrip);
-            if (state && state->usageTooltipFont) DeleteObject(state->usageTooltipFont);
+            if (state && state->hudTooltipFont) DeleteObject(state->hudTooltipFont);
             if (state && state->backdrop) DestroyWindow(state->backdrop);
             delete state;
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
@@ -1790,15 +2454,15 @@ HWND CreateProjectListHud(HINSTANCE hInstance) {
     // manifest this exe gets comctl32 5.82, whose tooltip crashed the app
     // here. Not owned by `hwnd`, for the same reason as the drag ghost.
     WNDCLASSW tipClass = {};
-    tipClass.lpfnWndProc = UsageTooltipWndProc;
+    tipClass.lpfnWndProc = HudTooltipWndProc;
     tipClass.hInstance = hInstance;
-    tipClass.lpszClassName = kUsageTooltipClassName;
+    tipClass.lpszClassName = kHudTooltipClassName;
     RegisterClassW(&tipClass);
-    state->usageTooltip = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT,
-                                          kUsageTooltipClassName, L"", WS_POPUP, 0, 0, 1, 1, nullptr, nullptr,
+    state->hudTooltip = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT,
+                                          kHudTooltipClassName, L"", WS_POPUP, 0, 0, 1, 1, nullptr, nullptr,
                                           hInstance, nullptr);
-    if (state->usageTooltip) {
-        SetWindowLongPtrW(state->usageTooltip, GWLP_USERDATA, (LONG_PTR)state);
+    if (state->hudTooltip) {
+        SetWindowLongPtrW(state->hudTooltip, GWLP_USERDATA, (LONG_PTR)state);
     } else {
         LogWarn(L"hud: couldn't create the usage rings' tooltip, lastError=%lu", GetLastError());
     }
@@ -1859,6 +2523,11 @@ static void FillStar(UINT32* pixels, int width, int height, int cx, int cy, int 
     }
 }
 
+// Horizontal padding between an item's edge and its label text -- on the
+// left only for an item without the favourites star marker, which reserves
+// kFavouriteMarkerLeftPad instead.
+static const int kHudItemPaddingX = 12;
+
 // Left margin (from item.left) reserved for the favourites star marker,
 // including the gap before the label text -- see DrawFavouriteMarker.
 static const int kFavouriteMarkerLeftPad = 19;
@@ -1886,6 +2555,70 @@ static int LabelIconsTextShift(const ProjectListHudEntry& entry) {
     return entry.showProfileIcon ? kProfileIconSize + kProfileIconGap : 0;
 }
 
+// Shows the hovered item's label in full, just above it, for the items whose
+// chip can't fit it -- the HUD gives every item the same width, so a long
+// project name is drawn cut off with an ellipsis (see BlendTextIntoPixels's
+// DT_END_ELLIPSIS) and the tooltip is the only way to read the rest. An item
+// whose label is drawn in full gets none, since it would only repeat what's
+// already on screen a few pixels below. Hidden outright while a drag, a
+// context menu or the alias edit box is up.
+static void SyncItemTooltip(HWND hud, ProjectListHudState* state, bool afterDelay) {
+    if (!state) return;
+    auto hide = [&] {
+        if (state->itemTooltipPending) {
+            KillTimer(hud, kItemTooltipTimerId);
+            state->itemTooltipPending = false;
+        }
+        ShowHudTooltip(state, ProjectListHudState::TooltipItem, L"", RECT{});
+    };
+    int index = state->hoverIndex;
+    bool busy = state->dragMode != ProjectListHudState::DragNone || state->contextMenuOpen ||
+                state->editControl != nullptr;
+    if (busy || !IsWindowVisible(hud) || index < 0 || index >= (int)state->entries.size() ||
+        index >= (int)state->itemRects.size()) {
+        hide();
+        return;
+    }
+    const ProjectListHudEntry& entry = state->entries[index];
+    const RECT& item = state->itemRects[index];
+    // The same left/right reserves and font DrawHudItem gives the label, so
+    // this tells a truncated label from a whole one exactly as drawn.
+    int leftTextPad = (EntryIsFavourite(entry) && !entry.loading) ? kFavouriteMarkerLeftPad : kHudItemPaddingX;
+    int available = (int)(item.right - item.left) - leftTextPad - LabelIconsTextShift(entry) - kHudItemPaddingX;
+    HDC dc = GetDC(nullptr);
+    HFONT font = CreateHudFont(state->fontSize, FW_SEMIBOLD);
+    HFONT oldFont = (HFONT)SelectObject(dc, font);
+    SIZE textSz = {0, 0};
+    GetTextExtentPoint32W(dc, entry.label.c_str(), (int)entry.label.size(), &textSz);
+    SelectObject(dc, oldFont);
+    DeleteObject(font);
+    ReleaseDC(nullptr, dc);
+    if (textSz.cx <= available) {
+        hide();
+        return;
+    }
+    // A first tooltip waits for the cursor to settle, so that sweeping
+    // along the strip -- which crosses every item in turn -- doesn't flash
+    // one popup per item on the way past. Once one is up, moving on to
+    // another item swaps it straight away, the way Windows' own tooltips do.
+    if (!afterDelay && state->hudTooltipSource != ProjectListHudState::TooltipItem) {
+        if (!state->itemTooltipPending || state->itemTooltipPendingIndex != index) {
+            state->itemTooltipPending = SetTimer(hud, kItemTooltipTimerId, kItemTooltipDelayMs, nullptr) != 0;
+            state->itemTooltipPendingIndex = index;
+        }
+        return;
+    }
+    if (state->itemTooltipPending) {
+        KillTimer(hud, kItemTooltipTimerId);
+        state->itemTooltipPending = false;
+    }
+    RECT hudRect;
+    GetWindowRect(hud, &hudRect);
+    RECT itemScreen = {hudRect.left + item.left, hudRect.top + item.top, hudRect.left + item.right,
+                       hudRect.top + item.bottom};
+    ShowHudTooltip(state, ProjectListHudState::TooltipItem, entry.label, itemScreen);
+}
+
 // Draws one entry's chip (background + label text, alpha-blended by
 // `opacity`) into `pixels` at `item`. `item` may fall partly or entirely
 // outside [0,width)x[0,height) -- used for the floating dragged item
@@ -1897,7 +2630,7 @@ static void DrawHudItem(HDC screenDC, UINT32* pixels, int width, int height, int
                         bool isFavourite, bool labelTextColorAuto, COLORREF labelTextColor, HFONT font,
                         COLORREF claudeColorWorking, COLORREF claudeColorAttention,
                         COLORREF claudeColorWaiting, bool claudeBorderColorAuto, COLORREF claudeBorderColor) {
-    const int paddingX = 12;
+    const int paddingX = kHudItemPaddingX;
     // A loading item's star (if it's a favourite) is suppressed below --
     // its folder path may still change, so whether it's a favourite isn't
     // settled yet.
@@ -2510,6 +3243,7 @@ static void SyncUsageStrip(HWND hud, ProjectListHudState* state) {
 void HideProjectListHud(HWND hud) {
     if (!hud) return;
     ShowWindow(hud, SW_HIDE);
+    SyncItemTooltip(hud, (ProjectListHudState*)GetWindowLongPtrW(hud, GWLP_USERDATA));
     SyncUsageStrip(hud, (ProjectListHudState*)GetWindowLongPtrW(hud, GWLP_USERDATA));
 }
 
@@ -2728,4 +3462,5 @@ void UpdateProjectListHud(HWND hud, const std::vector<ProjectListHudEntry>& entr
 
     RenderProjectListHud(hud, state);
     PositionProjectListHud(hud, state); // also syncs the rings' strip
+    SyncItemTooltip(hud, state); // labels, widths and the hovered item can all have changed
 }
