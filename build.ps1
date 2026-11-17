@@ -51,4 +51,24 @@ if (-not (Test-Path $configOut)) {
 # notice and re-copy it themselves.
 Copy-Item (Join-Path $root "claude_status_hook.ps1") (Join-Path $outDir "claude_status_hook.ps1") -Force
 
+# back-seat (back_seat.h): the app launches the bridge from next to the exe, so
+# the bridge and its hook script deploy into bin\ like the status hook above --
+# app logic, always overwritten. config.json is the exception: it holds the bot
+# token, so it is seeded from the example once and then left alone, exactly like
+# config.ini. bin\ is gitignored, which keeps the token out of the repo.
+$backSeatSrc = Join-Path $root "back-seat"
+$backSeatOut = Join-Path $outDir "back-seat"
+New-Item -ItemType Directory -Force -Path $backSeatOut | Out-Null
+foreach ($sub in @("bridge", "hooks")) {
+    $from = Join-Path $backSeatSrc $sub
+    $to = Join-Path $backSeatOut $sub
+    if (Test-Path $to) { Remove-Item $to -Recurse -Force }
+    Copy-Item $from $to -Recurse -Force
+}
+$backSeatConfig = Join-Path $backSeatOut "config.json"
+if (-not (Test-Path $backSeatConfig)) {
+    Copy-Item (Join-Path $backSeatSrc "config.example.json") $backSeatConfig
+    Write-Host "Copied back-seat config.example.json to bin\back-seat\config.json (fill in your bot token there)"
+}
+
 Write-Host "Built: $outExe"

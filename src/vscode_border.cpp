@@ -46,6 +46,7 @@
 #include "resource.h"
 
 #include "ai_provider.h"
+#include "back_seat.h"
 #include "assistant_profile.h"
 #include "claude_provider.h"
 #include "claude_usage.h"
@@ -216,6 +217,7 @@ static void ReloadConfig() {
     SyncWindowTitleSetting(g_config.showLabel);
     CheckClaudeProfileFolders();
     SyncAllAiProviders(g_config);
+    SyncBackSeat(g_config.backSeatEnabled);
     SyncClaudeUsageMonitor(g_nid.hWnd, WM_APP_CLAUDE_USAGE);
     SyncCodexUsageMonitor(g_nid.hWnd, WM_APP_CODEX_USAGE);
     RefreshWorktreeCache();
@@ -284,6 +286,7 @@ static void CleanupAndQuit(HWND hwnd) {
     CloseNoteTemplateEditor();
     StopCodexUsageMonitor();
     StopClaudeUsageMonitor();
+    ShutdownBackSeat();
     CleanupAllTracked();
 
     if (g_hookCreate) UnhookWinEvent(g_hookCreate);
@@ -342,6 +345,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         case WM_TIMER:
             if (wParam == TIMER_RESCAN) {
                 RescanAllWindows();
+                TickBackSeat(); // relaunches the Telegram bridge if it died
                 FlushLogBuffer(); // periodic, off the hot event path -- see LogFast
             } else if (wParam == kForegroundPollTimerId) {
                 PollForegroundChange();
@@ -420,6 +424,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR, int) {
     SyncWindowTitleSetting(g_config.showLabel);
     CheckClaudeProfileFolders();
     SyncAllAiProviders(g_config);
+    SyncBackSeat(g_config.backSeatEnabled);
 
     const wchar_t* kClassName = L"VSCodeBorderAppWndClass";
     WNDCLASSW wc = {};

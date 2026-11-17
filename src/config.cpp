@@ -143,6 +143,8 @@ Config LoadConfig(const std::wstring& path) {
             }
         } else if (key == "usage_meter_enabled") {
             cfg.usageMeterEnabled = (val == "1" || _stricmp(val.c_str(), "true") == 0);
+        } else if (key == "back_seat_enabled") {
+            cfg.backSeatEnabled = (val == "1" || _stricmp(val.c_str(), "true") == 0);
         } else if (key == "usage_meter_refresh_minutes") {
             cfg.usageMeterRefreshMinutes = std::min(60, std::max(1, atoi(val.c_str())));
         } else if (key == "ai_indicator_color_working") {

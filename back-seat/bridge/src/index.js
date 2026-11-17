@@ -17,6 +17,11 @@ const {
 
 const HEARTBEAT_MS = 10000;
 
+// What the heartbeat file reports about the Telegram side, so a supervisor can
+// tell "bridge running and polling" from "bridge running but cut off" without
+// talking to Telegram itself (see back_seat.h in the app).
+const telegram = { polled: false, ok: false, error: '', at: 0 };
+
 function log(line) {
   process.stdout.write('[' + new Date().toISOString() + '] ' + line + '\n');
 }
@@ -383,11 +388,19 @@ async function pollLoop() {
   for (;;) {
     try {
       const updates = await tg.poll(cfg.pollTimeoutSeconds);
+      telegram.polled = true;
+      telegram.ok = true;
+      telegram.error = '';
+      telegram.at = Date.now();
       for (const u of updates) {
         if (u.callback_query) await handleCallback(u.callback_query);
         else if (u.message) await handleMessage(u.message);
       }
     } catch (err) {
+      telegram.polled = true;
+      telegram.ok = false;
+      telegram.error = err.message;
+      telegram.at = Date.now();
       log('telegram: ' + err.message);
       await new Promise(function (r) {
         setTimeout(r, 5000);
@@ -451,7 +464,22 @@ function bootstrapFromStatusDir() {
 function writeHeartbeat() {
   fs.writeFileSync(
     heartbeatPath,
-    JSON.stringify({ port: cfg.port, pid: process.pid, at: Date.now() }, null, 2)
+    JSON.stringify(
+      {
+        port: cfg.port,
+        pid: process.pid,
+        at: Date.now(),
+        // Until the first long-poll returns -- up to pollTimeoutSeconds -- there
+        // is nothing to say about Telegram yet, which is "still starting", not
+        // "cut off". A supervisor needs to tell those apart.
+        telegramPolled: telegram.polled,
+        telegramOk: telegram.ok,
+        telegramError: telegram.error,
+        sessions: state.liveSessions().length,
+      },
+      null,
+      2
+    )
   );
 }
 

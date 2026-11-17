@@ -65,6 +65,12 @@ struct Config {
     // Usage rings on the hub, one pair per enabled assistant profile.
     bool usageMeterEnabled = true;
     int usageMeterRefreshMinutes = 5;
+
+    // back-seat: driving Claude Code sessions from Telegram (back_seat.h).
+    // Off by default -- it needs a bot token in bin\back-seat\config.json
+    // before it can do anything, and it installs hooks into every Claude
+    // profile, so it is opt-in rather than something a fresh install turns on.
+    bool backSeatEnabled = false;
 };
 
 // Global, live config -- reloadable at runtime via the tray menu.

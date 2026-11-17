@@ -18,7 +18,6 @@ const DEFAULTS = {
   permissionTimeoutFallback: 'no-decision',
   sendAssistantReplies: true,
   maxReplyChars: 3500,
-  statusDir: '../bin/claude_status',
 };
 
 /**
@@ -52,7 +51,18 @@ function load() {
     throw new Error("config.permissionTimeoutFallback must be 'no-decision' or 'deny'.");
   }
 
-  cfg.statusDir = path.resolve(ROOT, cfg.statusDir);
+  // vscode-border's per-session status files, used to list sessions that were
+  // already running when the bridge started. Where they sit relative to us
+  // depends on where the bridge runs from: deployed next to the exe
+  // (bin\back-seat\ -> bin\claude_status) or straight out of the repo
+  // (back-seat\ -> bin\claude_status). Unless the config names one, take
+  // whichever exists so neither layout needs a different config file.
+  if (cfg.statusDir) {
+    cfg.statusDir = path.resolve(ROOT, cfg.statusDir);
+  } else {
+    const candidates = [path.resolve(ROOT, '../claude_status'), path.resolve(ROOT, '../bin/claude_status')];
+    cfg.statusDir = candidates.find((p) => fs.existsSync(p)) || candidates[0];
+  }
   cfg.stateDir = STATE_DIR;
   fs.mkdirSync(STATE_DIR, { recursive: true });
   return cfg;

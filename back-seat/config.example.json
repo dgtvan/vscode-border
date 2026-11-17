@@ -1,16 +1,13 @@
 {
   "botToken": "123456789:PASTE-YOUR-BOTFATHER-TOKEN-HERE",
   "chatId": -1001234567890,
-  "allowedUserIds": [123456789],
-
+  "allowedUserIds": [
+    123456789
+  ],
   "port": 8477,
   "pollTimeoutSeconds": 50,
-
   "permissionTimeoutMs": 540000,
   "permissionTimeoutFallback": "no-decision",
-
   "sendAssistantReplies": true,
-  "maxReplyChars": 3500,
-
-  "statusDir": "../bin/claude_status"
+  "maxReplyChars": 3500
 }

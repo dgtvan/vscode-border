@@ -1,6 +1,7 @@
 #include "claude_provider.h"
 
 #include "assistant_profile.h"
+#include "claude_hook_install.h"
 #include "profile_config.h"
 #include "config.h"
 #include "file_util.h"
@@ -20,17 +21,6 @@
 
 namespace {
 
-const wchar_t* kEventNames[] = {
-    L"SessionStart",       L"UserPromptSubmit", L"Stop",        L"StopFailure",
-    L"SessionEnd",         L"PermissionRequest", L"Elicitation", L"ElicitationResult",
-    L"SubagentStop", // treated the same as Stop -- see claude_status_hook.ps1
-};
-
-// A Claude profile's settings file, where its hooks are configured.
-std::wstring SettingsPathOf(const std::wstring& configDir) {
-    return configDir + L"\\settings.json";
-}
-
 // Every profile's hooks run the one script next to the exe, so their
 // status files all land in one folder.
 std::wstring GetStatusDir() {
@@ -44,90 +34,24 @@ std::wstring GetManifestPath() {
     return GetExeDir() + L"\\claude_hooks_installed.ini";
 }
 
-// The exact command string this app registers for every event -- the
-// PowerShell script branches on hook_event_name from stdin, so one script
-// path serves every event in kEventNames. Forward slashes are load-bearing, not
-// cosmetic: Claude Code runs hook commands through Git Bash when it's
-// installed, which silently eats unquoted backslashes (see README.md), so
-// a backslash path here would "install" successfully but never actually
-// fire. Quoted only when it has a space, so an existing install's command
-// stays the same string.
-std::string BuildExpectedCommand() {
-    std::wstring script = GetExeDir() + L"/claude_status_hook.ps1";
-    std::replace(script.begin(), script.end(), L'\\', L'/');
-    if (script.find(L' ') != std::wstring::npos) script = L"\"" + script + L"\"";
-    return WideToUtf8(L"powershell -NoProfile -File " + script);
-}
-
-// Whether `command` is one this app installed, wherever the script was at
-// the time: a relocated install, or a profile folder copied from another
-// Windows account, whose entries point at a script that isn't this one.
-bool IsOwnHookCommand(const std::string& command) {
-    const std::string prefix = "powershell -NoProfile -File ";
-    if (command.compare(0, prefix.size(), prefix) != 0) return false;
-    std::string script = command.substr(prefix.size());
-    if (script.size() >= 2 && script.front() == '"' && script.back() == '"') script = script.substr(1, script.size() - 2);
-    const std::string name = "/claude_status_hook.ps1";
-    return script.size() > name.size() && script.compare(script.size() - name.size(), name.size(), name) == 0;
-}
-
-std::vector<std::wstring> LoadManifest() {
-    std::vector<std::wstring> result;
-    std::string content = ReadFileBytes(GetManifestPath());
-    size_t pos = 0;
-    while (pos < content.size()) {
-        size_t eol = content.find('\n', pos);
-        std::string line = content.substr(pos, (eol == std::string::npos ? content.size() : eol) - pos);
-        pos = (eol == std::string::npos) ? content.size() : eol + 1;
-        if (!line.empty() && line.back() == '\r') line.pop_back();
-        if (line.empty()) continue;
-        result.push_back(UnescapeTextLine(line));
-    }
-    return result;
-}
-
-void SaveManifest(const std::vector<std::wstring>& settingsPaths) {
-    std::string out;
-    for (const std::wstring& p : settingsPaths) out += EscapeTextLine(p) + "\n";
-    WriteFileBytes(GetManifestPath(), out);
-}
-
-// Drills into one hooks-array element (`{"matcher":"","hooks":[{"type":
-// "command","command":"..."}]}`) to extract its command string, or "" if
-// the element doesn't have this exact shape (e.g. a "type":"http" hook, or
-// anything not authored by this app).
-std::string ExtractElementCommand(const std::string& content, const JsonScan::Span& element) {
-    if (element.end <= element.start || content[element.start] != '{') return "";
-    JsonScan::Span elemObj = {true, element.start + 1, element.end - 1};
-    JsonScan::KeyEntry hooksKey = JsonScan::FindKeyInObject(content, elemObj.start, elemObj.end, "hooks");
-    if (!hooksKey.found || hooksKey.valueStart >= content.size() || content[hooksKey.valueStart] != '[') return "";
-    JsonScan::Span innerArr = {true, hooksKey.valueStart + 1, hooksKey.valueEnd - 1};
-    std::vector<JsonScan::Span> innerElems = JsonScan::FindArrayElements(content, innerArr.start, innerArr.end);
-    if (innerElems.empty() || content[innerElems[0].start] != '{') return "";
-    JsonScan::Span firstObj = {true, innerElems[0].start + 1, innerElems[0].end - 1};
-    JsonScan::KeyEntry cmdKey = JsonScan::FindKeyInObject(content, firstObj.start, firstObj.end, "command");
-    if (!cmdKey.found || cmdKey.valueStart >= content.size() || content[cmdKey.valueStart] != '"') return "";
-    std::string raw = content.substr(cmdKey.valueStart, cmdKey.valueEnd - cmdKey.valueStart);
-    // Our own command strings are a forward-slash path + fixed flags, whose
-    // only character that needs JSON escaping is the quote around a path
-    // with a space, so undoing \" (and \\) is enough -- this never has to
-    // decode an arbitrary JSON string, only recognize its own
-    // previously-written one.
-    std::string cmd;
-    for (size_t i = 1; i + 1 < raw.size(); i++) {
-        if (raw[i] == '\\' && i + 2 < raw.size() && (raw[i + 1] == '"' || raw[i + 1] == '\\')) i++;
-        cmd += raw[i];
-    }
-    return cmd;
-}
-
-std::string BuildElementJson(const std::string& command) {
-    std::string escaped;
-    for (char c : command) {
-        if (c == '"' || c == '\\') escaped += '\\';
-        escaped += c;
-    }
-    return "{\"matcher\": \"\", \"hooks\": [{\"type\": \"command\", \"command\": \"" + escaped + "\"}]}";
+// What this provider wants installed in every Claude profile: one script, on
+// the lifecycle events the status indicator needs to see. The installing and
+// removing is claude_hook_install.h's job -- shared with back-seat, which
+// wants the same done for a different script.
+//
+// No timeouts here: these hooks only write a small status file and must never
+// hold a session up, so Claude Code's default is right for all of them.
+ClaudeHookSpec HookSpec() {
+    ClaudeHookSpec spec;
+    spec.logTag = "claude_provider";
+    spec.scriptPath = GetExeDir() + L"\\claude_status_hook.ps1";
+    spec.manifestPath = GetManifestPath();
+    spec.events = {
+        {L"SessionStart"},  {L"UserPromptSubmit"}, {L"Stop"},        {L"StopFailure"},
+        {L"SessionEnd"},    {L"PermissionRequest"}, {L"Elicitation"}, {L"ElicitationResult"},
+        {L"SubagentStop"}, // treated the same as Stop -- see claude_status_hook.ps1
+    };
+    return spec;
 }
 
 // Confirms `pid` both exists right now and is currently a claude.exe
@@ -469,127 +393,7 @@ bool AreBackgroundTasksFinished(const std::wstring& sessionId, const std::string
     return true;
 }
 
-struct HooksLocation {
-    bool ok = false;
-    JsonScan::Span root;
-    JsonScan::KeyEntry hooksEntry;
-    JsonScan::Span hooksSpan; // content span between "hooks"'s braces
-};
-
-// Re-locates the root object and "hooks" key/span after any mutation
-// (insert/remove shifts every position after the edit point) -- called
-// after every content-changing step below instead of trying to track
-// offset deltas by hand.
-HooksLocation LocateHooks(std::string& content, const std::wstring& settingsPath) {
-    HooksLocation loc;
-    loc.root = JsonScan::EnsureRootObject(content);
-    loc.hooksEntry = JsonScan::FindKeyInObject(content, loc.root.start, loc.root.end, "hooks");
-    if (!loc.hooksEntry.found) return loc; // caller inserts "hooks" itself when needed
-    if (loc.hooksEntry.valueStart >= content.size() || content[loc.hooksEntry.valueStart] != '{') {
-        LogWarn(L"claude_provider: %ls's \"hooks\" value isn't an object -- skipping sync", settingsPath.c_str());
-        return loc;
-    }
-    loc.hooksSpan = {true, loc.hooksEntry.valueStart + 1, loc.hooksEntry.valueEnd - 1};
-    loc.ok = true;
-    return loc;
-}
-
 } // namespace
-
-// Installs (or removes) this app's hooks in one profile's settings file.
-static void SyncSettingsFile(const std::wstring& settingsPath, bool enabled) {
-    std::string expectedCommand = BuildExpectedCommand();
-    std::string content = ReadFileBytes(settingsPath);
-    bool hadBom = content.size() >= 3 && (unsigned char)content[0] == 0xEF && (unsigned char)content[1] == 0xBB &&
-                  (unsigned char)content[2] == 0xBF;
-    std::string bom = hadBom ? content.substr(0, 3) : "";
-    if (hadBom) content.erase(0, 3);
-
-    // A file that exists and is non-empty but has no recognizable JSON
-    // object anywhere (hand-edit gone badly wrong, truncated write, etc.)
-    // must never be treated as "start fresh" -- EnsureRootObject's
-    // synthesize-if-missing fallback would silently discard it on write.
-    if (!content.empty() && JsonScan::FindRootObjectOpenBrace(content) == std::string::npos) {
-        LogWarn(L"claude_provider: %ls exists but has no recognizable JSON object -- skipping sync rather than "
-                L"risk overwriting it",
-                settingsPath.c_str());
-        return;
-    }
-
-    std::string original = content;
-
-    HooksLocation loc = LocateHooks(content, settingsPath);
-    if (!loc.ok && loc.hooksEntry.found) return; // found but malformed -- LocateHooks already warned
-    if (!loc.hooksEntry.found) {
-        if (!enabled) return; // nothing to install, no "hooks" key to remove from either
-        content = JsonScan::InsertIntoObject(content, loc.root.start, loc.root.end, "hooks", "{\n    }");
-        loc = LocateHooks(content, settingsPath);
-        if (!loc.ok) return;
-    }
-
-    for (const wchar_t* eventNameW : kEventNames) {
-        std::string eventName = WideToUtf8(eventNameW);
-
-        JsonScan::KeyEntry eventEntry =
-            JsonScan::FindKeyInObject(content, loc.hooksSpan.start, loc.hooksSpan.end, eventName);
-        if (!eventEntry.found) {
-            if (!enabled) continue;
-            content = JsonScan::InsertIntoObject(content, loc.hooksSpan.start, loc.hooksSpan.end, eventName,
-                                                 "[\n    ]");
-            loc = LocateHooks(content, settingsPath);
-            if (!loc.ok) return;
-            eventEntry = JsonScan::FindKeyInObject(content, loc.hooksSpan.start, loc.hooksSpan.end, eventName);
-        }
-        if (eventEntry.valueStart >= content.size() || content[eventEntry.valueStart] != '[') {
-            LogWarn(L"claude_provider: %ls's \"hooks.%ls\" value isn't an array -- skipping this event",
-                    settingsPath.c_str(), eventNameW);
-            continue;
-        }
-
-        JsonScan::Span arrSpan = {true, eventEntry.valueStart + 1, eventEntry.valueEnd - 1};
-        std::vector<JsonScan::Span> elements = JsonScan::FindArrayElements(content, arrSpan.start, arrSpan.end);
-
-        bool alreadyHasExpected = false;
-        std::vector<JsonScan::Span> toRemove;
-        for (const JsonScan::Span& elem : elements) {
-            std::string cmd = ExtractElementCommand(content, elem);
-            if (cmd.empty()) continue; // not one of our entries -- e.g. a hook the user added themselves
-            if (cmd == expectedCommand) {
-                alreadyHasExpected = true;
-                if (!enabled) toRemove.push_back(elem);
-            } else if (IsOwnHookCommand(cmd)) {
-                // A stale entry (see IsOwnHookCommand) -- always replace
-                // it, whether installing or uninstalling, since only one
-                // (the current) entry should ever be present.
-                toRemove.push_back(elem);
-            }
-        }
-        for (auto it = toRemove.rbegin(); it != toRemove.rend(); ++it) {
-            content = JsonScan::RemoveArrayElement(content, *it);
-        }
-        if (!toRemove.empty()) {
-            loc = LocateHooks(content, settingsPath);
-            if (!loc.ok) return;
-        }
-
-        if (enabled && !alreadyHasExpected) {
-            eventEntry = JsonScan::FindKeyInObject(content, loc.hooksSpan.start, loc.hooksSpan.end, eventName);
-            arrSpan = {true, eventEntry.valueStart + 1, eventEntry.valueEnd - 1};
-            content = JsonScan::InsertIntoArray(content, arrSpan.start, arrSpan.end, BuildElementJson(expectedCommand));
-            loc = LocateHooks(content, settingsPath);
-            if (!loc.ok) return;
-        }
-    }
-
-    if (content != original) {
-        if (!WriteFileBytes(settingsPath, bom + content)) {
-            LogWarn(L"claude_provider: failed to write %ls", settingsPath.c_str());
-            return;
-        }
-        Log(L"claude_provider: %ls hooks in %ls", enabled ? L"installed/refreshed" : L"removed",
-            settingsPath.c_str());
-    }
-}
 
 static std::vector<AiSessionStatus> LoadStatusFiles() {
     std::vector<AiSessionStatus> result;
@@ -757,30 +561,7 @@ static std::vector<AiSessionStatus> LoadStatusFiles() {
 }
 
 void ClaudeProvider::SyncInstallation(bool enabled) {
-    // Every profile's settings file while enabled; when disabled, or for a
-    // profile since dropped from config.ini, the hooks come out again.
-    std::vector<std::wstring> wanted;
-    for (const Profile& p : g_config.profiles) {
-        if (p.type != ProfileType::Claude) continue;
-        DWORD attrs = GetFileAttributesW(p.configDir.c_str());
-        if (attrs == INVALID_FILE_ATTRIBUTES || !(attrs & FILE_ATTRIBUTE_DIRECTORY)) {
-            Log(L"claude_provider: Claude profile folder %ls doesn't exist (yet) -- no hooks to sync there",
-                p.configDir.c_str());
-            continue;
-        }
-        wanted.push_back(SettingsPathOf(p.configDir));
-    }
-    auto contains = [](const std::vector<std::wstring>& list, const std::wstring& path) {
-        return std::any_of(list.begin(), list.end(), [&](const std::wstring& p) {
-            return CompareStringOrdinal(p.c_str(), -1, path.c_str(), -1, TRUE) == CSTR_EQUAL;
-        });
-    };
-    std::vector<std::wstring> all = wanted;
-    for (const std::wstring& p : LoadManifest()) {
-        if (!contains(all, p)) all.push_back(p);
-    }
-    for (const std::wstring& p : all) SyncSettingsFile(p, enabled && contains(wanted, p));
-    SaveManifest(enabled ? wanted : std::vector<std::wstring>());
+    SyncClaudeHooks(HookSpec(), enabled);
 }
 
 std::vector<AiSessionStatus> ClaudeProvider::LoadStatuses() {

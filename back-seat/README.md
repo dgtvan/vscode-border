@@ -7,10 +7,19 @@ multiple-choice questions arrive there as buttons you can tap, and anything you 
 becomes that session's next instruction. Sessions started from the VS Code panel are included —
 back-seat installs as hooks, so nothing about how you launch Claude has to change.
 
+back-seat is a module of vscode-border rather than a program of its own. The app installs its hooks,
+runs the bridge as a child process and shows its state on the hub, so there is nothing separate to
+start, autostart or keep alive.
+
 ```
-Telegram  <--one long-poller-->  bridge (node)  <--127.0.0.1 HTTP-->  hook client (powershell)
-                                     |                                        |
-                                 state/, topics                         every Claude session
+                              vscode-border (the app)
+                                |            |                       installs hooks |    runs as |       `-- hub indicator
+                   in every     |      child |
+                 Claude profile |            v
+                                |     bridge (node) <--one long-poller--> Telegram
+                                v            ^
+                       every Claude session  |
+                         hook client (ps1) --'  127.0.0.1 HTTP
 ```
 
 ## What it does
@@ -18,7 +27,9 @@ Telegram  <--one long-poller-->  bridge (node)  <--127.0.0.1 HTTP-->  hook clien
 | | |
 |---|---|
 | Reaches every session | Each session registers itself through a `SessionStart` hook. One bot, one poller, all sessions. |
-| Works across profiles | Hooks are installed per `CLAUDE_CONFIG_DIR`; every profile reports to the same bridge. |
+| Works across profiles | The app installs the hooks in every Claude account in `config.ini`, and removes them from an account you drop. |
+| Stays running | The bridge is the app's child, in a job object: it starts with the app, is relaunched if it dies, and never outlives it. |
+| Says when it's broken | A hub indicator next to the usage rings: running, cut off from Telegram, or down. |
 | Tells sessions apart | One Telegram forum topic per session, named `<folder> #<short-id>`. |
 | Shows Claude's replies | Read from the session's transcript at the end of each turn. |
 | Takes instructions | A message in a topic is delivered when that session next finishes a turn. |
@@ -52,12 +63,9 @@ sees messages that start with `/`, and your instructions never reach it.
 
 ### 4. Fill in the config
 
-```sh
-cd back-seat
-cp config.example.json config.json
-```
-
-Edit `config.json`:
+Build once (`.\build.ps1`) and the app seeds `bin\back-seat\config.json` from
+`config.example.json`. Edit that copy — not the one in the repo — the same way you edit
+`bin\config.ini`. `bin\` is gitignored, so the bot token cannot be committed by accident.
 
 | Key | Meaning |
 |---|---|
@@ -69,55 +77,40 @@ Edit `config.json`:
 | `permissionTimeoutFallback` | `no-decision` (default) hands the prompt back to the editor; `deny` refuses it. |
 | `sendAssistantReplies` | Send Claude's prose to Telegram at the end of each turn. |
 | `maxReplyChars` | Longer replies are clipped. |
-| `statusDir` | vscode-border's status files, used to list sessions that were already running when the bridge started. |
 
-`config.json` and `state/` are gitignored. The bot token never leaves this machine, and the
-per-session messaging token is passed from hook to bridge in memory rather than written to disk.
+`statusDir` is optional: without it the bridge finds vscode-border's session status files on its own,
+whether it is running from `bin\back-seat\` or straight out of the repo.
 
-### 5. Install the hooks
-
-Merge `settings-snippet.json` into the `hooks` section of each profile's `settings.json`
-(`%USERPROFILE%\.claude\settings.json`, or `$CLAUDE_CONFIG_DIR\settings.json`). It registers the same
-script on five events: `SessionStart`, `SessionEnd`, `Notification`, `Stop` and `PermissionRequest`.
-
-If a profile already has hooks on those events — vscode-border's own status hook, for instance — add
-this one alongside; Claude Code runs every hook registered for an event.
-
-The `PermissionRequest` entry's `timeout` must stay above `permissionTimeoutMs`, or Claude Code kills
-the hook before the bridge's fallback can run.
-
-### 6. Run the bridge
+Check the Telegram side before relying on it:
 
 ```sh
-cd back-seat/bridge
-node src/index.js
+node bin/back-seat/bridge/preflight.js
 ```
 
-No dependencies to install. Node 20 or newer.
+It is read-only — it sends no messages and creates no topics — and it catches the things that
+otherwise fail quietly: a bad token, a group the bot isn't in, Topics left off, a bot that isn't admin,
+an allowlisted id that isn't a member.
 
-Sessions that start while it runs appear as topics on their own. Send `/sessions` in the group to list
-what it knows about.
+### 5. Turn it on
 
-### Keep it running
-
-A bridge started from a terminal dies with that terminal, and then nothing reaches Telegram. To have it
-start at every logon:
-
-```powershell
-.\install-autostart.ps1          # and uninstall-autostart.ps1 to undo
+```ini
+back_seat_enabled=true
 ```
 
-This adds one value under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` pointing at
-`bridge-hidden.vbs`, which starts node with no console window — no admin rights, no scheduled task, no
-service, matching the app's own autostart in `docs/AUTOSTART.md`. To start it now without waiting for a
-logon:
+in `bin\config.ini`, then restart the app (or reload config from the tray menu). That is the whole
+installation. The app:
 
-```powershell
-Start-Process wscript.exe -ArgumentList '"<repo>\back-seat\bridge-hidden.vbs"'
-```
+- installs back-seat's five hooks (`SessionStart`, `SessionEnd`, `Notification`, `Stop`,
+  `PermissionRequest`) into every Claude account in `config.ini`, and takes them out again when you set
+  this back to `false` or drop an account — the same machinery that installs the status-indicator hooks
+  (`src/claude_hook_install.h`);
+- starts the bridge and relaunches it if it dies;
+- shows its state on the hub.
 
-Starting a second bridge is harmless: Telegram's long-polling is exclusive per bot token, so the bridge
-treats a taken port as "one is already running", says so in the log and exits 0.
+Nothing needs installing by hand, and there is no separate autostart: the app already starts at logon,
+and the bridge is its child.
+
+Sessions that were already running when the hooks went in pick them up when they next restart.
 
 ## Using it
 
@@ -205,6 +198,20 @@ its prompt is gone decides nothing rather than landing on a later, unrelated pro
 - The bridge refuses to start with an empty `allowedUserIds`.
 - It listens on `127.0.0.1` only.
 - Tool inputs and paths are HTML-escaped before going to Telegram.
+
+## How it fits into vscode-border
+
+| Piece | Where |
+|---|---|
+| Hook install/removal | `src/claude_hook_install.*`, shared with the AI status indicator |
+| Supervision + status | `src/back_seat.*` |
+| Setting | `back_seat_enabled` in `config.ini` |
+| Deployed to | `bin\back-seat\` by `build.ps1` |
+| Session list it reads | `bin\claude_status\*.ini`, written by the status indicator's hooks |
+
+The one thing back-seat does not own is the session registry: it reuses the per-session status files
+the AI status indicator already writes, which is how a session that started before the bridge still
+shows up.
 
 ## Checks
 
