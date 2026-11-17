@@ -35,6 +35,16 @@ void PollForegroundChange();
 // its usage rings -- see claude_usage.h).
 void RefreshProjectListHud();
 
+// Right-click on a tracked window's border label chip: opens the same
+// per-project context menu the hub gives for that window's item (see
+// project_list_hud.h's ShowProjectItemMenuForWindow), built from what this
+// module tracks about the window, so it works with the hub off too.
+// `screenPt` is where the menu opens and `labelRect` the chip itself, both
+// in screen coordinates. Does nothing for an untracked window. Doesn't
+// return until the menu is dismissed and the chosen action has been
+// started.
+void ShowWindowLabelContextMenu(HWND target, POINT screenPt, const RECT& labelRect);
+
 // Forces every tracked overlay to repaint on its next sync (e.g. after a
 // config reload changes colors/thickness/label settings).
 void ForceRepaintAllTracked();

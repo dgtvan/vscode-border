@@ -16,7 +16,9 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
 
 // Left-click-and-hold on the label chip drags the target window around (a
 // maximized one is restored first and put back under the cursor, like a
-// title-bar drag). The overlay is click-through everywhere else, though --
+// title-bar drag); right-clicking it opens the hub's per-project context
+// menu for this window (see tracking.h's ShowWindowLabelContextMenu). The
+// overlay is click-through everywhere else, though --
 // it must never get in the way of the window it frames -- so it's made
 // clickable only while the cursor is actually over the chip, with the chip
 // on screen (not covered by another window) and no mouse button already
