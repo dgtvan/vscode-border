@@ -1,0 +1,61 @@
+const fs = require('fs');
+const path = require('path');
+
+const ROOT = path.resolve(__dirname, '..', '..');
+// BACK_SEAT_CONFIG points the bridge at a different config file, which is how
+// a second bridge or a test run stays clear of the real one.
+const CONFIG_PATH = process.env.BACK_SEAT_CONFIG
+  ? path.resolve(process.env.BACK_SEAT_CONFIG)
+  : path.join(ROOT, 'config.json');
+const STATE_DIR = process.env.BACK_SEAT_STATE_DIR
+  ? path.resolve(process.env.BACK_SEAT_STATE_DIR)
+  : path.join(ROOT, 'state');
+
+const DEFAULTS = {
+  port: 8477,
+  pollTimeoutSeconds: 50,
+  permissionTimeoutMs: 540000,
+  permissionTimeoutFallback: 'no-decision',
+  sendAssistantReplies: true,
+  maxReplyChars: 3500,
+  statusDir: '../bin/claude_status',
+};
+
+/**
+ * Loads config.json, applies defaults and rejects a configuration that would
+ * leave the bridge ungated.
+ */
+function load() {
+  if (!fs.existsSync(CONFIG_PATH)) {
+    throw new Error(
+      `No config at ${CONFIG_PATH}. Copy config.example.json to config.json and fill it in ` +
+        '(see back-seat/README.md).'
+    );
+  }
+  const cfg = { ...DEFAULTS, ...JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf8')) };
+
+  if (!cfg.botToken || cfg.botToken.includes('PASTE')) throw new Error('config.botToken is not set.');
+  if (!cfg.chatId) throw new Error('config.chatId is not set.');
+
+  // N1: an ungated bridge is a prompt-injection channel into a session with
+  // filesystem access, and anyone who can reply can approve tool use. Gate on
+  // sender id; a chat id is not an identity.
+  if (!Array.isArray(cfg.allowedUserIds) || cfg.allowedUserIds.length === 0) {
+    throw new Error('config.allowedUserIds must list at least one Telegram user id.');
+  }
+  cfg.allowedUserIds = cfg.allowedUserIds.map(Number);
+  if (cfg.allowedUserIds.some((id) => !Number.isFinite(id))) {
+    throw new Error('config.allowedUserIds must be numeric Telegram user ids.');
+  }
+
+  if (!['no-decision', 'deny'].includes(cfg.permissionTimeoutFallback)) {
+    throw new Error("config.permissionTimeoutFallback must be 'no-decision' or 'deny'.");
+  }
+
+  cfg.statusDir = path.resolve(ROOT, cfg.statusDir);
+  cfg.stateDir = STATE_DIR;
+  fs.mkdirSync(STATE_DIR, { recursive: true });
+  return cfg;
+}
+
+module.exports = { load, ROOT, STATE_DIR };

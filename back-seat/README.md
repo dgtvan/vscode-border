@@ -1,0 +1,211 @@
+# back-seat
+
+Drive the Claude Code sessions on this machine from a Telegram conversation.
+
+Every session gets its own Telegram topic. What Claude says arrives there, tool approvals and
+multiple-choice questions arrive there as buttons you can tap, and anything you write in a topic
+becomes that session's next instruction. Sessions started from the VS Code panel are included —
+back-seat installs as hooks, so nothing about how you launch Claude has to change.
+
+```
+Telegram  <--one long-poller-->  bridge (node)  <--127.0.0.1 HTTP-->  hook client (powershell)
+                                     |                                        |
+                                 state/, topics                         every Claude session
+```
+
+## What it does
+
+| | |
+|---|---|
+| Reaches every session | Each session registers itself through a `SessionStart` hook. One bot, one poller, all sessions. |
+| Works across profiles | Hooks are installed per `CLAUDE_CONFIG_DIR`; every profile reports to the same bridge. |
+| Tells sessions apart | One Telegram forum topic per session, named `<folder> #<short-id>`. |
+| Shows Claude's replies | Read from the session's transcript at the end of each turn. |
+| Takes instructions | A message in a topic is delivered when that session next finishes a turn. |
+| Answers tool approvals | `Allow` / `Deny` buttons, answered through the `PermissionRequest` hook. |
+| Answers questions | An `AskUserQuestion` prompt becomes one button per option. |
+
+## Setup
+
+### 1. Make the bot
+
+Message [@BotFather](https://t.me/BotFather), send `/newbot`, and follow the prompts. It replies with a
+token like `123456789:AA...`. That token is the bot: treat it as a password.
+
+Then send BotFather `/setprivacy` → pick your bot → **Disable**. Without this, a bot in a group only
+sees messages that start with `/`, and your instructions never reach it.
+
+### 2. Make the group and turn on topics
+
+1. Create a new Telegram group (just you is fine).
+2. Add your bot to it, and promote the bot to admin — creating topics needs admin rights.
+3. Group settings → **Topics** → on. This makes it a forum, which is what gives each session its own
+   thread.
+
+### 3. Collect the three ids
+
+- **Bot token**: from BotFather.
+- **Chat id**: send any message in the group, then open
+  `https://api.telegram.org/bot<TOKEN>/getUpdates` in a browser and read `message.chat.id`. A forum
+  group's id is negative and starts with `-100`.
+- **Your user id**: in the same output, `message.from.id`. This is the one that gates everything.
+
+### 4. Fill in the config
+
+```sh
+cd back-seat
+cp config.example.json config.json
+```
+
+Edit `config.json`:
+
+| Key | Meaning |
+|---|---|
+| `botToken` | From BotFather. |
+| `chatId` | The forum group, negative. |
+| `allowedUserIds` | Telegram user ids allowed to send and to tap buttons. Everyone else is ignored. |
+| `port` | Local port the hooks post to. Default `8477`. |
+| `permissionTimeoutMs` | How long a prompt waits for a Telegram answer. Default 9 minutes. |
+| `permissionTimeoutFallback` | `no-decision` (default) hands the prompt back to the editor; `deny` refuses it. |
+| `sendAssistantReplies` | Send Claude's prose to Telegram at the end of each turn. |
+| `maxReplyChars` | Longer replies are clipped. |
+| `statusDir` | vscode-border's status files, used to list sessions that were already running when the bridge started. |
+
+`config.json` and `state/` are gitignored. The bot token never leaves this machine, and the
+per-session messaging token is passed from hook to bridge in memory rather than written to disk.
+
+### 5. Install the hooks
+
+Merge `settings-snippet.json` into the `hooks` section of each profile's `settings.json`
+(`%USERPROFILE%\.claude\settings.json`, or `$CLAUDE_CONFIG_DIR\settings.json`). It registers the same
+script on five events: `SessionStart`, `SessionEnd`, `Notification`, `Stop` and `PermissionRequest`.
+
+If a profile already has hooks on those events — vscode-border's own status hook, for instance — add
+this one alongside; Claude Code runs every hook registered for an event.
+
+The `PermissionRequest` entry's `timeout` must stay above `permissionTimeoutMs`, or Claude Code kills
+the hook before the bridge's fallback can run.
+
+### 6. Run the bridge
+
+```sh
+cd back-seat/bridge
+node src/index.js
+```
+
+No dependencies to install. Node 20 or newer.
+
+Sessions that start while it runs appear as topics on their own. Send `/sessions` in the group to list
+what it knows about.
+
+To keep it running across reboots, register `node <repo>/back-seat/bridge/src/index.js` as a Task
+Scheduler task at logon. There is no installer for this yet.
+
+## Using it
+
+- **Read along** — each session's topic gets what Claude said at the end of every turn.
+- **Send an instruction** — write in the topic. It is delivered when that session next finishes a
+  turn, and the bridge confirms with `Queued`.
+- **Approve a tool** — tap `Allow` or `Deny`. The editor's dialog disappears, because the hook has
+  answered for you.
+- **Answer a question** — tap the option you want.
+- **`/sessions`** — list live sessions.
+
+Either side can answer first: whichever comes first wins, the same way Remote Control and the
+terminal race.
+
+## Why inbound works this way
+
+A Telegram message is delivered **at the session's next turn boundary**, not the instant it arrives.
+That is a real limitation, and it is deliberate.
+
+Claude Code gives each session an inbox socket (a named pipe on Windows) and exports its path and a
+token to hooks, which looks like the obvious way to push a message into an idle session. The auth line
+is documented — `{"type":"auth","token":"<token>"}` — but **the format of the message line that
+follows is not**. Six plausible shapes were tried against a live session with
+`crossSessionInbound: "accept"`:
+
+```
+{"type":"message","message":"..."}      {"message":"..."}
+{"type":"message","text":"..."}         {"type":"message","content":"..."}
+{"type":"peer_message","message":"..."} {"type":"user_message","message":"..."}
+```
+
+Every one was accepted by the socket — the server never closed the connection, which means the auth
+line was valid — and **none was delivered**. The target session's transcript recorded no peer message
+for any of them. So the socket is not a foundation to build on until that format is documented.
+
+What is documented and works is a hook's return value. A `Stop` hook returning
+`{"decision":"block","reason":"<text>"}` makes that text the session's next instruction. That is the
+path back-seat uses, and it costs nothing in the normal case, because the moment you want to send an
+instruction is usually the moment Claude has just finished something.
+
+The consequence worth knowing: a session that is **idle** — no turn running, so no `Stop` coming —
+will not pick up a queued message until you prompt it locally or it ends a turn for some other reason.
+The message is not lost; it waits. Waking a long-idle session needs either the inbox socket's message
+format or a resume launched from outside the panel, and neither is in this version.
+
+## Why a blocking hook, and what happens when it fails
+
+Answering a prompt remotely has exactly one mechanism: the `PermissionRequest` hook's return value.
+A hook returns once, so it has to block while waiting for your answer.
+
+That costs less than it sounds. A pending prompt has **already** stopped the session — it is sitting
+in the editor waiting for you. The hook does not add a stall; it adds somewhere else to answer from.
+
+The failure modes are handled so that back-seat can never be the reason a session hangs:
+
+- **Bridge not running, or its heartbeat older than 60s** — the hook exits immediately with no output.
+  Claude Code behaves exactly as if back-seat were not installed.
+- **Bridge up but Telegram unreachable** — the prompt is answered with no decision, and the editor's
+  own dialog takes over.
+- **Nobody answers before `permissionTimeoutMs`** — the configured fallback applies, `no-decision` by
+  default, and a note is sent to the topic.
+- **Any error anywhere in the hook** — silent exit 0.
+
+A verdict is bound to the `prompt_id` Claude Code generated for that request, so a button tapped after
+its prompt is gone decides nothing rather than landing on a later, unrelated prompt.
+
+## Limits
+
+- **An idle session waits.** See above: delivery happens at a turn boundary.
+- **One question at a time.** An `AskUserQuestion` prompt with several questions shows the first one and
+  answers only that; the message says so. Whether Claude Code accepts a partial `answers` map or re-asks
+  has not been tested.
+- **Single-select only.** Tapping a button sets one answer. A multi-select question gets one of its
+  options, not a combination.
+- **Only what `PermissionRequest` covers.** Tool approvals and `AskUserQuestion` reach Telegram. Project
+  trust and MCP consent dialogs do not.
+- **One bridge per bot token.** Telegram's long-polling is exclusive per token, so two bridges on one
+  token would steal each other's updates.
+
+## Security
+
+- Only the Telegram user ids in `allowedUserIds` can send messages or tap buttons. Anything else is
+  logged and dropped. Gating is on **sender id**, never the chat id: anyone who can reply to this bot
+  can approve tool use in a session with filesystem access.
+- The bridge refuses to start with an empty `allowedUserIds`.
+- It listens on `127.0.0.1` only.
+- Tool inputs and paths are HTML-escaped before going to Telegram.
+
+## Checks
+
+```sh
+cd back-seat/bridge
+node test/check.js
+```
+
+Covers the decision shapes Claude Code expects, the `AskUserQuestion` answer format, callback-data
+binding, HTML escaping, and the transcript reader's offset handling — including partial lines and a
+rotated transcript.
+
+Verified by hand on Claude Code 2.1.325, native Windows:
+
+- `PermissionRequest` fires for `AskUserQuestion` as well as for `Bash`, `PowerShell` and `Glob`.
+- The hook client stays silent and exits 0 with no heartbeat, a stale heartbeat, and a dead port, and
+  passes a decision through verbatim when the bridge returns one.
+- `/permission` falls back to no decision when Telegram is unreachable.
+- The bridge lists already-running sessions from vscode-border's status files at startup.
+
+Not yet verified end to end against a real bot: topic creation, reopen and close, and a live tap of
+`Allow` / `Deny` / an option button. That needs a token in `config.json`.

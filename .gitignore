@@ -1,2 +1,6 @@
 # Build output (produced by build.ps1)
 /bin/
+
+# back-seat: local config (bot token, chat and user ids) and runtime state
+/back-seat/config.json
+/back-seat/state/

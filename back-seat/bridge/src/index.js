@@ -1,0 +1,433 @@
+const fs = require('fs');
+const http = require('http');
+const path = require('path');
+
+const configModule = require('./config');
+const { Telegram, esc } = require('./telegram');
+const { State } = require('./state');
+const { readNewAssistantText } = require('./transcript');
+const {
+  VERDICT_PREFIX,
+  ANSWER_PREFIX,
+  renderPrompt,
+  allowOutput,
+  denyOutput,
+  answerOutput,
+} = require('./prompts');
+
+const HEARTBEAT_MS = 10000;
+
+function log(line) {
+  process.stdout.write('[' + new Date().toISOString() + '] ' + line + '\n');
+}
+
+const cfg = configModule.load();
+const tg = new Telegram(cfg.botToken, log);
+const state = new State(cfg.stateDir, log);
+const heartbeatPath = path.join(cfg.stateDir, 'bridge.json');
+
+/* ------------------------------------------------------------------ topics */
+
+function topicName(session) {
+  const folder = (session.cwd || '').split(/[\\/]/).filter(Boolean).pop() || 'session';
+  return folder + ' #' + session.id.slice(0, 8);
+}
+
+/**
+ * One topic per session id, created on first sight and reused for the life of
+ * that session -- including across resume, since Claude Code keeps the id.
+ */
+async function ensureTopic(session) {
+  if (session.threadId) {
+    if (session.topicClosed) {
+      try {
+        await tg.reopenTopic(cfg.chatId, session.threadId);
+      } catch (err) {
+        log('topic: could not reopen ' + session.threadId + ' (' + err.message + ')');
+      }
+      state.upsertSession(session.id, { topicClosed: false });
+    }
+    return session.threadId;
+  }
+  const topic = await tg.createTopic(cfg.chatId, topicName(session));
+  state.setTopic(session.id, topic.message_thread_id);
+  log('topic: created ' + topic.message_thread_id + ' for ' + session.id.slice(0, 8));
+  return topic.message_thread_id;
+}
+
+async function sendToSession(session, text, options) {
+  const threadId = await ensureTopic(session);
+  return tg.send(cfg.chatId, text, Object.assign({}, options, { threadId }));
+}
+
+/* ------------------------------------------------------- hook event intake */
+
+async function onSessionStart(payload) {
+  const session = state.upsertSession(payload.session_id, {
+    cwd: payload.cwd,
+    transcriptPath: payload.transcript_path,
+    configDir: payload.config_dir,
+    socket: payload.messaging_socket,
+    source: payload.source,
+  });
+  state.markLive(payload.session_id);
+  const threadId = await ensureTopic(session);
+  await tg.send(cfg.chatId, '<b>Session open</b>\n<code>' + esc(session.cwd || '?') + '</code>', {
+    threadId,
+  });
+}
+
+async function onSessionEnd(payload) {
+  const session = state.markEnded(payload.session_id);
+  if (!session || !session.threadId) return;
+  await tg.send(cfg.chatId, '<i>Session ended.</i>', { threadId: session.threadId });
+  try {
+    await tg.closeTopic(cfg.chatId, session.threadId);
+    state.upsertSession(session.id, { topicClosed: true });
+  } catch (err) {
+    log('topic: could not close ' + session.threadId + ' (' + err.message + ')');
+  }
+}
+
+async function onNotification(payload) {
+  const session = state.session(payload.session_id);
+  if (!session) return;
+  const label = payload.notification_type || 'notification';
+  await sendToSession(session, '<b>' + esc(label) + '</b>\n' + esc(payload.message || ''));
+}
+
+/**
+ * End of a turn: report what Claude said, then hand over any instruction that
+ * arrived from Telegram while the turn was running.
+ *
+ * Returning a block decision with a reason is what makes a Telegram message
+ * become the session's next instruction. See README, "Why inbound works this
+ * way" -- the inbox socket's message format is undocumented and nothing we
+ * tried was delivered, so this is the supported path.
+ */
+async function onStop(payload) {
+  const session = state.session(payload.session_id);
+  if (!session) return {};
+
+  if (cfg.sendAssistantReplies && payload.transcript_path) {
+    const read = readNewAssistantText(payload.transcript_path, session.transcriptOffset || 0);
+    state.upsertSession(session.id, {
+      transcriptOffset: read.offset,
+      transcriptPath: payload.transcript_path,
+    });
+    if (read.text) {
+      const clipped =
+        read.text.length > cfg.maxReplyChars
+          ? read.text.slice(0, cfg.maxReplyChars) + '\n[...]'
+          : read.text;
+      try {
+        await sendToSession(session, esc(clipped));
+      } catch (err) {
+        log('stop: could not send reply for ' + session.id.slice(0, 8) + ' (' + err.message + ')');
+      }
+    }
+  }
+
+  const queued = state.drain(payload.session_id);
+  if (queued.length === 0) return {};
+  log('stop: delivering ' + queued.length + ' queued message(s) to ' + payload.session_id.slice(0, 8));
+  return { decision: 'block', reason: queued.join('\n\n') };
+}
+
+/**
+ * A pending permission prompt, mirrored to Telegram. The hook stays blocked for
+ * as long as this takes, which is exactly as long as the editor's own dialog
+ * would have been waiting anyway.
+ */
+function onPermissionRequest(payload) {
+  const session = state.session(payload.session_id);
+  if (!session) return Promise.resolve({});
+  const id = payload.prompt_id || payload.session_id + ':' + Date.now();
+
+  return new Promise((resolve) => {
+    const pending = { id: id, payload: payload, settled: false };
+    state.prompts.set(id, pending);
+
+    pending.finish = function finish(output, note) {
+      if (pending.settled) return;
+      pending.settled = true;
+      clearTimeout(pending.timer);
+      state.prompts.delete(id);
+      if (note) sendToSession(session, note).catch(function () {});
+      resolve(output);
+    };
+
+    pending.timer = setTimeout(function () {
+      if (cfg.permissionTimeoutFallback === 'deny') {
+        pending.finish(
+          denyOutput('No answer from Telegram before the deadline.'),
+          '<i>Timed out: denied.</i>'
+        );
+      } else {
+        // No decision: the editor's own dialog takes it from here, so nothing
+        // is lost by not having answered in Telegram.
+        pending.finish({}, '<i>Timed out: no answer sent. Decide in the editor.</i>');
+      }
+    }, cfg.permissionTimeoutMs);
+
+    const rendered = renderPrompt(pending);
+    sendToSession(session, rendered.text, { keyboard: rendered.keyboard })
+      .then(function (msg) {
+        pending.chatMessageId = msg && msg.message_id;
+      })
+      .catch(function (err) {
+        log('permission: could not reach Telegram (' + err.message + '); falling back to the editor');
+        pending.finish({});
+      });
+  });
+}
+
+/* ------------------------------------------------------------ http (hooks) */
+
+function readBody(req) {
+  return new Promise(function (resolve, reject) {
+    let raw = '';
+    req.on('data', function (d) {
+      raw += d;
+      if (raw.length > 4 * 1024 * 1024) reject(new Error('hook payload too large'));
+    });
+    req.on('end', function () {
+      try {
+        resolve(raw ? JSON.parse(raw) : {});
+      } catch (err) {
+        reject(err);
+      }
+    });
+    req.on('error', reject);
+  });
+}
+
+const server = http.createServer(async function (req, res) {
+  function reply(code, body) {
+    const json = JSON.stringify(body || {});
+    res.writeHead(code, {
+      'content-type': 'application/json',
+      'content-length': Buffer.byteLength(json),
+    });
+    res.end(json);
+  }
+
+  if (req.method !== 'POST') return reply(405, { error: 'POST only' });
+
+  let payload;
+  try {
+    payload = await readBody(req);
+  } catch (err) {
+    return reply(400, { error: err.message });
+  }
+
+  const event = payload.hook_event_name;
+  try {
+    if (req.url === '/permission') return reply(200, await onPermissionRequest(payload));
+    if (req.url === '/stop') return reply(200, await onStop(payload));
+    if (req.url === '/event') {
+      if (event === 'SessionStart') await onSessionStart(payload);
+      else if (event === 'SessionEnd') await onSessionEnd(payload);
+      else if (event === 'Notification') await onNotification(payload);
+      return reply(200, {});
+    }
+    if (req.url === '/health') return reply(200, { ok: true, sessions: state.liveSessions().length });
+    return reply(404, { error: 'unknown endpoint' });
+  } catch (err) {
+    log('hook ' + (event || req.url) + ': ' + err.message);
+    // A failure here must never decide a prompt, so answer with no decision.
+    return reply(200, {});
+  }
+});
+
+/* -------------------------------------------------------- telegram inbound */
+
+function senderAllowed(fromId) {
+  return cfg.allowedUserIds.indexOf(Number(fromId)) !== -1;
+}
+
+/** Callback data is `v:<promptId>:<verdict>` or `a:<promptId>:<qIdx>:<optIdx>`. */
+function parseCallbackData(data) {
+  const parts = String(data || '').split(':');
+  const kind = parts.shift();
+  if (kind === VERDICT_PREFIX) {
+    const verdict = parts.pop();
+    return { kind: kind, promptId: parts.join(':'), verdict: verdict };
+  }
+  if (kind === ANSWER_PREFIX) {
+    const optionIndex = Number(parts.pop());
+    const questionIndex = Number(parts.pop());
+    return { kind: kind, promptId: parts.join(':'), questionIndex: questionIndex, optionIndex: optionIndex };
+  }
+  return { kind: undefined };
+}
+
+async function handleCallback(cb) {
+  if (!senderAllowed(cb.from && cb.from.id)) {
+    await tg.answerCallback(cb.id, 'Not allowed.');
+    log('gate: rejected callback from user ' + (cb.from && cb.from.id));
+    return;
+  }
+  const parsed = parseCallbackData(cb.data);
+  // The verdict is bound to the prompt id Claude Code generated for this
+  // request, so a button tapped after that prompt is gone decides nothing.
+  const target = parsed.promptId ? state.prompts.get(parsed.promptId) : undefined;
+  if (!target) {
+    await tg.answerCallback(cb.id, 'That prompt is no longer waiting.');
+    return;
+  }
+  if (cb.message) tg.editKeyboardAway(cfg.chatId, cb.message.message_id).catch(function () {});
+
+  if (parsed.kind === VERDICT_PREFIX) {
+    if (parsed.verdict === 'allow') {
+      target.finish(allowOutput(), '<i>Allowed from Telegram.</i>');
+      await tg.answerCallback(cb.id, 'Allowed');
+    } else {
+      target.finish(denyOutput('Denied from Telegram.'), '<i>Denied from Telegram.</i>');
+      await tg.answerCallback(cb.id, 'Denied');
+    }
+    return;
+  }
+
+  if (parsed.kind === ANSWER_PREFIX) {
+    const answered = answerOutput(target.payload.tool_input, parsed.questionIndex, parsed.optionIndex);
+    if (!answered) {
+      await tg.answerCallback(cb.id, 'That option is gone.');
+      return;
+    }
+    target.finish(answered.output, '<i>Answered: ' + esc(answered.label) + '</i>');
+    await tg.answerCallback(cb.id, answered.label);
+  }
+}
+
+async function handleMessage(msg) {
+  const fromId = msg.from && msg.from.id;
+  // The group echoes the bridge's own posts and its topic-created service
+  // messages back as updates. They are not someone trying to send a command,
+  // so drop them before the gate logs a rejection.
+  if (msg.from && msg.from.is_bot) return;
+  if (msg.forum_topic_created || msg.forum_topic_closed || msg.forum_topic_reopened) return;
+  if (!senderAllowed(fromId)) {
+    log('gate: ignored message from user ' + fromId);
+    return;
+  }
+  const text = (msg.text || '').trim();
+  if (!text) return;
+  const threadId = msg.message_thread_id;
+
+  if (text === '/sessions' || text === '/help' || text === '/start') {
+    const live = state.liveSessions();
+    const lines = live.length
+      ? live.map(function (s) {
+          return '&bull; <code>' + esc(s.cwd || '?') + '</code> #' + s.id.slice(0, 8);
+        })
+      : ['<i>No live sessions.</i>'];
+    await tg.send(
+      cfg.chatId,
+      ['<b>back-seat</b>', 'Write in a session topic to send that session an instruction.', 'It is delivered when that session next finishes a turn.', '', '<b>Live sessions</b>']
+        .concat(lines)
+        .join('\n'),
+      { threadId: threadId }
+    );
+    return;
+  }
+
+  const session = threadId ? state.sessionForTopic(threadId) : undefined;
+  if (!session) {
+    await tg.send(
+      cfg.chatId,
+      '<i>No session owns this topic. Write inside a session topic, or send /sessions.</i>',
+      { threadId: threadId }
+    );
+    return;
+  }
+  if (session.ended) {
+    await tg.send(cfg.chatId, '<i>That session has ended, so nothing can be delivered to it.</i>', {
+      threadId: threadId,
+    });
+    return;
+  }
+
+  const depth = state.enqueue(session.id, text);
+  await tg.send(
+    cfg.chatId,
+    '<i>Queued' + (depth > 1 ? ' (' + depth + ' waiting)' : '') + '; delivered when this session finishes its turn.</i>',
+    { threadId: threadId }
+  );
+}
+
+async function pollLoop() {
+  for (;;) {
+    try {
+      const updates = await tg.poll(cfg.pollTimeoutSeconds);
+      for (const u of updates) {
+        if (u.callback_query) await handleCallback(u.callback_query);
+        else if (u.message) await handleMessage(u.message);
+      }
+    } catch (err) {
+      log('telegram: ' + err.message);
+      await new Promise(function (r) {
+        setTimeout(r, 5000);
+      });
+    }
+  }
+}
+
+/* -------------------------------------------------------- bootstrap + main */
+
+/**
+ * Sessions already running when the bridge starts never sent a SessionStart, so
+ * read vscode-border's status files to know about them. They get a topic as
+ * soon as their next hook event arrives.
+ */
+function bootstrapFromStatusDir() {
+  let entries;
+  try {
+    entries = fs.readdirSync(cfg.statusDir).filter(function (f) {
+      return f.endsWith('.ini');
+    });
+  } catch {
+    return;
+  }
+  for (const file of entries) {
+    const id = path.basename(file, '.ini');
+    if (state.session(id)) continue;
+    const fields = {};
+    const raw = fs.readFileSync(path.join(cfg.statusDir, file), 'utf8');
+    for (const line of raw.split(/\r?\n/)) {
+      const eq = line.indexOf('=');
+      if (eq > 0) fields[line.slice(0, eq)] = line.slice(eq + 1);
+    }
+    state.upsertSession(id, {
+      cwd: fields.cwd,
+      transcriptPath: fields.transcript,
+      configDir: fields.config_dir,
+      preexisting: true,
+    });
+  }
+  log('bootstrap: read ' + entries.length + ' status file(s) from ' + cfg.statusDir);
+}
+
+function writeHeartbeat() {
+  fs.writeFileSync(
+    heartbeatPath,
+    JSON.stringify({ port: cfg.port, pid: process.pid, at: Date.now() }, null, 2)
+  );
+}
+
+function shutdown() {
+  try {
+    fs.unlinkSync(heartbeatPath);
+  } catch {}
+  process.exit(0);
+}
+
+bootstrapFromStatusDir();
+server.listen(cfg.port, '127.0.0.1', function () {
+  writeHeartbeat();
+  setInterval(writeHeartbeat, HEARTBEAT_MS).unref();
+  log('bridge listening on 127.0.0.1:' + cfg.port + '; ' + state.liveSessions().length + ' session(s) known');
+  pollLoop();
+});
+process.on('SIGINT', shutdown);
+process.on('SIGTERM', shutdown);

@@ -1,0 +1,167 @@
+/**
+ * Checks for the parts of the bridge that can be verified without Telegram:
+ * the decision shapes Claude Code expects, the transcript reader, and the
+ * callback-data binding that stops a stale button from deciding a live prompt.
+ *
+ * Run with: node test/check.js
+ */
+const assert = require('assert');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+
+const prompts = require('../src/prompts');
+const { readNewAssistantText } = require('../src/transcript');
+
+let passed = 0;
+function test(name, fn) {
+  try {
+    fn();
+    passed += 1;
+    console.log('  ok  ' + name);
+  } catch (err) {
+    console.log('FAIL  ' + name + '\n      ' + err.message);
+    process.exitCode = 1;
+  }
+}
+
+/* The shapes below are the ones Claude Code documents for a PermissionRequest
+ * hook. They are asserted literally because a wrong key here does not fail
+ * loudly -- it silently leaves the prompt undecided. */
+
+test('allow output matches the documented PermissionRequest shape', () => {
+  assert.deepStrictEqual(prompts.allowOutput(), {
+    hookSpecificOutput: { hookEventName: 'PermissionRequest', decision: { behavior: 'allow' } },
+  });
+});
+
+test('deny output carries behavior and message', () => {
+  assert.deepStrictEqual(prompts.denyOutput('nope'), {
+    hookSpecificOutput: {
+      hookEventName: 'PermissionRequest',
+      decision: { behavior: 'deny', message: 'nope' },
+    },
+  });
+});
+
+const askInput = {
+  questions: [
+    {
+      question: 'Which framework?',
+      header: 'Framework',
+      multiSelect: false,
+      options: [
+        { label: 'React', description: 'Component library' },
+        { label: 'Vue', description: 'Progressive framework' },
+      ],
+    },
+  ],
+};
+
+test('answering AskUserQuestion echoes questions and adds an answers map', () => {
+  const answered = prompts.answerOutput(askInput, 0, 1);
+  assert.strictEqual(answered.label, 'Vue');
+  const decision = answered.output.hookSpecificOutput.decision;
+  assert.strictEqual(decision.behavior, 'allow');
+  assert.deepStrictEqual(decision.updatedInput.questions, askInput.questions);
+  assert.deepStrictEqual(decision.updatedInput.answers, { 'Which framework?': 'Vue' });
+});
+
+test('answering an option that no longer exists yields nothing rather than a wrong answer', () => {
+  assert.strictEqual(prompts.answerOutput(askInput, 0, 9), undefined);
+  assert.strictEqual(prompts.answerOutput(askInput, 3, 0), undefined);
+  assert.strictEqual(prompts.answerOutput(undefined, 0, 0), undefined);
+});
+
+test('a question renders one button per option, bound to the prompt id', () => {
+  const rendered = prompts.renderPrompt({
+    id: 'p-1',
+    payload: { tool_name: 'AskUserQuestion', cwd: 'D:\\Work\\example-service', tool_input: askInput },
+  });
+  assert.deepStrictEqual(
+    rendered.keyboard.map((row) => row[0].callback_data),
+    ['a:p-1:0:0', 'a:p-1:0:1']
+  );
+  assert.ok(rendered.text.includes('Which framework?'));
+  assert.ok(rendered.text.includes('example-service'));
+});
+
+test('a tool approval renders allow and deny bound to the prompt id', () => {
+  const rendered = prompts.renderPrompt({
+    id: 'p-2',
+    payload: { tool_name: 'Bash', cwd: 'D:\\Work\\example-service', tool_input: { command: 'git status' } },
+  });
+  assert.deepStrictEqual(
+    rendered.keyboard[0].map((b) => b.callback_data),
+    ['v:p-2:allow', 'v:p-2:deny']
+  );
+  assert.ok(rendered.text.includes('git status'));
+});
+
+test('tool input from the session is escaped, not interpreted as HTML', () => {
+  const rendered = prompts.renderPrompt({
+    id: 'p-3',
+    payload: { tool_name: 'Bash', cwd: 'C:\\x', tool_input: { command: 'echo "<b>&</b>"' } },
+  });
+  assert.ok(!rendered.text.includes('<b>&</b>'));
+  assert.ok(rendered.text.includes('&lt;b&gt;&amp;&lt;/b&gt;'));
+});
+
+/* The transcript reader is the only source of Claude's own prose, since
+ * notification hooks carry events rather than what Claude said. */
+
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'back-seat-test-'));
+const transcript = path.join(tmp, 't.jsonl');
+
+function line(obj) {
+  return JSON.stringify(obj) + '\n';
+}
+
+test('transcript reader returns only assistant text and advances the offset', () => {
+  fs.writeFileSync(
+    transcript,
+    line({ type: 'user', message: { content: 'hello' } }) +
+      line({ type: 'assistant', message: { content: [{ type: 'text', text: 'First answer.' }] } }) +
+      line({ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Bash' }] } })
+  );
+  const first = readNewAssistantText(transcript, 0);
+  assert.strictEqual(first.text, 'First answer.');
+  assert.ok(first.offset > 0);
+
+  const second = readNewAssistantText(transcript, first.offset);
+  assert.strictEqual(second.text, '');
+  assert.strictEqual(second.offset, first.offset);
+
+  fs.appendFileSync(
+    transcript,
+    line({ type: 'assistant', message: { content: [{ type: 'text', text: 'Second answer.' }] } })
+  );
+  const third = readNewAssistantText(transcript, second.offset);
+  assert.strictEqual(third.text, 'Second answer.');
+});
+
+test('a partial last line is not reported until it is complete', () => {
+  const partial = path.join(tmp, 'partial.jsonl');
+  fs.writeFileSync(partial, '{"type":"assistant","message":{"content":[{"type":"text","text":"half');
+  const read = readNewAssistantText(partial, 0);
+  assert.strictEqual(read.text, '');
+  assert.strictEqual(read.offset, 0);
+});
+
+test('a transcript that shrank is re-read from the start instead of mid-line', () => {
+  const rotated = path.join(tmp, 'rotated.jsonl');
+  fs.writeFileSync(
+    rotated,
+    line({ type: 'assistant', message: { content: [{ type: 'text', text: 'after rotation' }] } })
+  );
+  const read = readNewAssistantText(rotated, 999999);
+  assert.strictEqual(read.text, 'after rotation');
+});
+
+test('a missing transcript is not an error', () => {
+  const read = readNewAssistantText(path.join(tmp, 'nope.jsonl'), 0);
+  assert.deepStrictEqual(read, { text: '', offset: 0 });
+});
+
+fs.rmSync(tmp, { recursive: true, force: true });
+console.log('\n' + passed + ' check(s) passed' + (process.exitCode ? ', with failures above' : ''));
