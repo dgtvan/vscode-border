@@ -57,7 +57,15 @@ peer message, keeps a genuine message from another session visible in Telegram -
   (`Another Claude session sent a message:` ... 755 characters), not only against a hand-written
   approximation of it.
 - The bridge was redeployed and the app restarted it by itself.
-- **Not** verified live end to end: the absence of the echo in Telegram has not been observed.
+- Verified live end to end after the completing commit: a message sent from Telegram was queued,
+  couriered and delivered with the guard firing, and no echo returned to the topic.
+
+```
+17:50:08  queued for [session-a] (1 waiting, session idle): Test
+17:50:13  courier: [session-a] has not ended a turn, waking it with 1 message(s)
+17:50:19  not mirroring a prompt for [session-a]: it is our own couriered message
+17:50:20  courier: delivered to [session-a]
+```
 
 ## Detection added
 
