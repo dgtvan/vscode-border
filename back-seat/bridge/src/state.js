@@ -14,8 +14,20 @@ class State {
     this.log = log;
     this.data = { sessions: {}, topics: {} };
     this.load();
-    this.queues = {}; // session id -> [text]; deliberately not persisted
-    this.queuedSince = {}; // session id -> when its oldest waiting message arrived
+    // Queued messages are persisted. The bridge is a supervised child process,
+    // so it is restarted whenever it dies or its code changes -- and an
+    // in-memory queue meant a message you had already been told was "queued"
+    // vanished with it, silently. The pending permission prompts below are the
+    // opposite case: they hold a live HTTP request each, so a restart genuinely
+    // ends them and there is nothing worth keeping.
+    this.queues = this.data.queues || {};
+    this.queuedSince = this.data.queuedSince || {};
+    // A restored queue with no timestamp -- written by an older bridge, or by a
+    // crash between the two writes -- would read as "waited 0ms" forever and
+    // never be swept. Treat the restart as the moment it started waiting.
+    for (const id of Object.keys(this.queues)) {
+      if ((this.queues[id] || []).length && !this.queuedSince[id]) this.queuedSince[id] = Date.now();
+    }
     this.prompts = new Map(); // prompt id -> pending permission request
     this.couriersInFlight = new Set(); // sessions a courier is currently delivering to
   }
@@ -24,7 +36,7 @@ class State {
     try {
       if (fs.existsSync(this.file)) {
         const parsed = JSON.parse(fs.readFileSync(this.file, 'utf8'));
-        this.data = { sessions: {}, topics: {}, ...parsed };
+        this.data = { sessions: {}, topics: {}, queues: {}, queuedSince: {}, ...parsed };
       }
     } catch (err) {
       this.log(`state: ignoring unreadable ${this.file} (${err.message})`);
@@ -37,6 +49,13 @@ class State {
     } catch (err) {
       this.log(`state: could not save (${err.message})`);
     }
+  }
+
+  /** Folds the live queues back into the persisted blob and writes it. */
+  saveQueues() {
+    this.data.queues = this.queues;
+    this.data.queuedSince = this.queuedSince;
+    this.save();
   }
 
   session(id) {
@@ -86,7 +105,11 @@ class State {
     queue.push(text);
     // When the oldest waiting message was queued, so a session that never ends
     // a turn can be woken another way instead of waiting forever (courier.js).
+    // Set before saving: persisting the queue without its clock would leave
+    // restored messages looking as though they had never waited at all, and the
+    // courier sweep would never pick them up.
     if (!this.queuedSince[sessionId]) this.queuedSince[sessionId] = Date.now();
+    this.saveQueues();
     return queue.length;
   }
 
@@ -94,6 +117,7 @@ class State {
     const queued = this.queues[sessionId] || [];
     this.queues[sessionId] = [];
     delete this.queuedSince[sessionId];
+    this.saveQueues();
     return queued;
   }
 
@@ -103,6 +127,7 @@ class State {
     const queue = (this.queues[sessionId] = this.queues[sessionId] || []);
     queue.unshift(...messages);
     if (!this.queuedSince[sessionId]) this.queuedSince[sessionId] = Date.now();
+    this.saveQueues();
   }
 
   /** How long the oldest waiting message has waited, or 0 when none is. */

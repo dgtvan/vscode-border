@@ -13,6 +13,7 @@ const path = require('path');
 const prompts = require('../src/prompts');
 const { readNewAssistantText } = require('../src/transcript');
 const { esc, splitForTelegram, MAX_MESSAGE_CHARS } = require('../src/telegram');
+const { State } = require('../src/state');
 
 let passed = 0;
 function test(name, fn) {
@@ -153,6 +154,61 @@ test('paragraph breaks are preferred as split points', () => {
 
 test('empty text yields one empty part rather than nothing to send', () => {
   assert.deepStrictEqual(splitForTelegram(''), ['']);
+});
+
+/* The bridge is a supervised child process, restarted whenever it dies or its
+ * code is redeployed. A queue that does not survive that loses a message the
+ * user was already told had been queued, with no trace. */
+
+test('a queued message survives a bridge restart, with its clock', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'back-seat-queue-'));
+  try {
+    const first = new State(dir, () => {});
+    first.enqueue('sess-1', 'hello from telegram');
+
+    const onDisk = JSON.parse(fs.readFileSync(path.join(dir, 'state.json'), 'utf8'));
+    assert.deepStrictEqual(onDisk.queues['sess-1'], ['hello from telegram']);
+    // Persisting the queue without its clock would leave a restored message
+    // reading as "waited 0ms" forever, so the courier sweep would never take it.
+    assert.ok(onDisk.queuedSince['sess-1'], 'the queue clock should be persisted too');
+
+    const restarted = new State(dir, () => {});
+    assert.deepStrictEqual(restarted.queues['sess-1'], ['hello from telegram']);
+    assert.ok(restarted.queuedSince['sess-1'], 'the clock should come back');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a persisted queue with no clock is given one rather than waiting forever', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'back-seat-queue-'));
+  try {
+    fs.writeFileSync(
+      path.join(dir, 'state.json'),
+      JSON.stringify({ sessions: {}, topics: {}, queues: { 'sess-2': ['stuck'] }, queuedSince: {} })
+    );
+    const state = new State(dir, () => {});
+    assert.ok(state.queuedSince['sess-2'], 'should backfill the clock on load');
+    assert.deepStrictEqual(state.drain('sess-2'), ['stuck']);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a failed delivery puts the message back at the front of the queue', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'back-seat-queue-'));
+  try {
+    const state = new State(dir, () => {});
+    state.enqueue('sess-3', 'first');
+    const taken = state.drain('sess-3');
+    assert.deepStrictEqual(state.sessionsWithQueue(), []);
+    state.enqueue('sess-3', 'arrived while delivering');
+    state.requeue('sess-3', taken);
+    assert.deepStrictEqual(state.queues['sess-3'], ['first', 'arrived while delivering']);
+    assert.ok(state.queuedForMs('sess-3') >= 0);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'back-seat-test-'));

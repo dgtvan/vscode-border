@@ -61,6 +61,10 @@ const DWORD kRelaunchBackoffMs = 15000;
 // It rewrites the file every 10s.
 const DWORD kHeartbeatMaxAgeMs = 60000;
 
+// How often the deployed bridge sources are checked for a newer build. Cheap
+// either way, but there is no reason to stat a handful of files every rescan.
+const DWORD kSourceCheckIntervalMs = 10000;
+
 struct Supervisor {
     bool enabled = false;
     HANDLE job = nullptr;
@@ -69,6 +73,8 @@ struct Supervisor {
     ULONGLONG lastLaunchMs = 0;
     int launches = 0;
     std::wstring lastError;
+    ULONGLONG sourceStamp = 0;      // newest write time among the bridge's sources at launch
+    ULONGLONG lastSourceCheckMs = 0;
 };
 
 Supervisor g_sup;
@@ -118,6 +124,31 @@ bool EnsureJob() {
         return false;
     }
     return true;
+}
+
+// Newest write time among the bridge's own sources.
+//
+// Node reads a module once and caches it, so a bridge left running after a
+// build keeps executing the code it started with -- which looks exactly like a
+// fix that didn't work. Comparing this against the stamp taken at launch lets
+// the supervisor restart the bridge when build.ps1 has redeployed it.
+ULONGLONG NewestBridgeSourceStamp() {
+    ULONGLONG newest = 0;
+    const std::wstring dirs[] = {RootDir() + L"\\bridge\\src", RootDir() + L"\\bridge"};
+    for (const std::wstring& dir : dirs) {
+        WIN32_FIND_DATAW fd = {};
+        HANDLE h = FindFirstFileW((dir + L"\\*.js").c_str(), &fd);
+        if (h == INVALID_HANDLE_VALUE) continue;
+        do {
+            if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+            ULARGE_INTEGER t;
+            t.LowPart = fd.ftLastWriteTime.dwLowDateTime;
+            t.HighPart = fd.ftLastWriteTime.dwHighDateTime;
+            if (t.QuadPart > newest) newest = t.QuadPart;
+        } while (FindNextFileW(h, &fd));
+        FindClose(h);
+    }
+    return newest;
 }
 
 void StopBridge() {
@@ -204,6 +235,8 @@ bool StartBridge() {
     g_sup.process = pi.hProcess;
     g_sup.pid = pi.dwProcessId;
     g_sup.lastError.clear();
+    g_sup.sourceStamp = NewestBridgeSourceStamp();
+    g_sup.lastSourceCheckMs = GetTickCount64();
     Log(L"back_seat: started bridge (pid %lu) from %ls", g_sup.pid, BridgeEntry().c_str());
     return true;
 }
@@ -286,7 +319,21 @@ void SyncBackSeat(bool enabled) {
 
 void TickBackSeat() {
     if (!g_sup.enabled) return;
-    if (IsProcessAlive(g_sup.process)) return;
+
+    if (IsProcessAlive(g_sup.process)) {
+        // A build that redeployed the bridge leaves the running one on the old
+        // code, since Node caches what it loaded. Restart it rather than let it
+        // keep serving a version that no longer exists on disk.
+        ULONGLONG nowMs = GetTickCount64();
+        if (nowMs - g_sup.lastSourceCheckMs < kSourceCheckIntervalMs) return;
+        g_sup.lastSourceCheckMs = nowMs;
+        ULONGLONG stamp = NewestBridgeSourceStamp();
+        if (stamp == 0 || stamp == g_sup.sourceStamp) return;
+        Log(L"back_seat: the bridge's sources changed on disk -- restarting it onto the new build");
+        StopBridge();
+        StartBridge();
+        return;
+    }
 
     if (g_sup.process) {
         DWORD code = 0;

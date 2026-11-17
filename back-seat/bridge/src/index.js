@@ -408,7 +408,11 @@ async function handleMessage(msg) {
     return;
   }
 
+  // Logged on the way in. Without this there was no trace of a message between
+  // "queued" in Telegram and whatever happened to it later, which is exactly
+  // the gap you need filled when one goes missing.
   const depth = state.enqueue(session.id, text);
+  log('queued for ' + session.id.slice(0, 8) + ' (' + depth + ' waiting): ' + text.slice(0, 80));
   await tg.send(
     cfg.chatId,
     '<i>Queued' + (depth > 1 ? ' (' + depth + ' waiting)' : '') + '; delivered when this session finishes its turn.</i>',
