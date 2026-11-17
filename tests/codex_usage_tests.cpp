@@ -1,5 +1,7 @@
 #include "codex_usage.h"
 #include "assistant_profile.h"
+#include "label_alias.h"
+#include "project_note.h"
 #include "profile_config.h"
 #include "usage_rings.h"
 #include "vscode_cli.h"
@@ -702,6 +704,58 @@ void ExternalEvidenceTests() {
     Check(ProfileFromExternalEvidence(L"", L"").empty(), "no evidence leaves the account unknown");
     g_config.profiles = saved;
 }
+// Hub item notes (see project_note.h). GetExeDir() is this test exe's own
+// throwaway directory, so notes.ini / note_popover.ini here are the test's
+// files, not the app's.
+void ProjectNoteTests() {
+    const std::wstring key = L"[project-a] - D:\\Work\\example-service";
+    const std::wstring other = L"[project-b]";
+
+    Check(LoadProjectNote(key).empty(), "a project with no note reads back empty");
+    Check(!HasProjectNote(key), "a project with no note has no note");
+
+    // The on-disk format is one line per project, so a note's own newlines
+    // have to survive a round trip through it.
+    const std::wstring multiline = L"line one\nline two\n\n  indented, with = and a backslash \\ in it";
+    Check(SaveProjectNote(key, multiline), "a multiline note saves");
+    Check(HasProjectNote(key), "a saved note is reported present");
+    Check(LoadProjectNote(key) == multiline, "a multiline note round-trips through notes.ini");
+
+    // Reading comes from the file via a fresh process in real use; here the
+    // in-memory cache answers, so check the file really holds it too.
+    Check(ReadFileBytes(GetExeDir() + L"\\notes.ini").find("line one") != std::string::npos,
+          "the note reaches notes.ini itself");
+
+    Check(SaveProjectNote(other, L"second project"), "a second project's note saves");
+    Check(LoadProjectNote(key) == multiline, "saving one project's note leaves another's alone");
+
+    Check(SaveProjectNote(key, L"   \r\n  "), "a whitespace-only note saves");
+    Check(LoadProjectNote(key).empty(), "a whitespace-only note clears the note");
+    Check(LoadProjectNote(other) == L"second project", "clearing one note leaves another's alone");
+
+    Check(SaveProjectNote(key, L"  trailing and leading  "), "an untrimmed note saves");
+    Check(LoadProjectNote(key) == L"trailing and leading", "a note is stored trimmed");
+
+    // A window with no folder open has only a session key, which means a
+    // different project on the next run -- its note must stay in memory.
+    const std::wstring sessionKey = SessionAliasKey(7);
+    Check(SaveProjectNote(sessionKey, L"scratch"), "a no-folder window's note saves");
+    Check(LoadProjectNote(sessionKey) == L"scratch", "a no-folder window's note reads back");
+    Check(ReadFileBytes(GetExeDir() + L"\\notes.ini").find("scratch") == std::string::npos,
+          "a no-folder window's note is never written to notes.ini");
+    ForgetSessionNote(sessionKey);
+    Check(LoadProjectNote(sessionKey).empty(), "a no-folder window's note is dropped when it is untracked");
+
+    Check(!SaveProjectNote(L"", L"anything"), "a note with no key is refused");
+
+    Check(!LoadNotePopoverSize().found, "the popover size is unset until it is saved");
+    SaveNotePopoverSize(640, 420);
+    NotePopoverSize size = LoadNotePopoverSize();
+    Check(size.found && size.width == 640 && size.height == 420, "the popover size round-trips");
+    SaveNotePopoverSize(10, 10);
+    size = LoadNotePopoverSize();
+    Check(size.width == 640 && size.height == 420, "an unusably small popover size is ignored");
+}
 } // namespace
 
 int wmain(int argc, wchar_t** argv) {
@@ -720,6 +774,7 @@ int wmain(int argc, wchar_t** argv) {
     CodexStatusTests(dir);
     VSCodeProfileTests();
     ExternalEvidenceTests();
+    ProjectNoteTests();
     auto icon = RenderProfileIcon(L"Example", L"", kProfileIconSize);
     Check(icon.size() == kProfileIconSize * kProfileIconSize &&
           std::any_of(icon.begin(), icon.end(), [](UINT32 pixel) { return pixel != 0; }), "shared profile badge rendering");
