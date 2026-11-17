@@ -12,6 +12,7 @@ const path = require('path');
 
 const prompts = require('../src/prompts');
 const { readNewAssistantText } = require('../src/transcript');
+const { esc, splitForTelegram, MAX_MESSAGE_CHARS } = require('../src/telegram');
 
 let passed = 0;
 function test(name, fn) {
@@ -109,6 +110,50 @@ test('tool input from the session is escaped, not interpreted as HTML', () => {
 
 /* The transcript reader is the only source of Claude's own prose, since
  * notification hooks carry events rather than what Claude said. */
+
+/* Telegram refuses a message over 4096 characters outright, so a reply that
+ * splits wrongly is not a cosmetic problem -- it is a reply that never arrives. */
+
+test('short text stays a single message', () => {
+  assert.deepStrictEqual(splitForTelegram('hello'), ['hello']);
+});
+
+test('a long reply splits into parts that each fit, and loses nothing', () => {
+  const lines = [];
+  for (let i = 0; i < 400; i++) lines.push('line ' + i + ' with & < > characters that escape');
+  const text = lines.join('\n');
+  const parts = splitForTelegram(text);
+  assert.ok(parts.length > 1, 'should have split');
+  for (const part of parts) assert.ok(esc(part).length <= MAX_MESSAGE_CHARS, 'part over the limit');
+  assert.strictEqual(parts.join('\n'), text, 'rejoining the parts should give back the input');
+});
+
+test('the limit is measured on the escaped text, not the plain text', () => {
+  // Every character expands fivefold, so a plain-length check would let a part
+  // through at roughly five times Telegram's limit.
+  const parts = splitForTelegram('&'.repeat(4000));
+  for (const part of parts) assert.ok(esc(part).length <= MAX_MESSAGE_CHARS);
+  assert.strictEqual(parts.join(''), '&'.repeat(4000));
+});
+
+test('a single unbroken line longer than the limit is still split', () => {
+  const parts = splitForTelegram('x'.repeat(MAX_MESSAGE_CHARS * 2 + 7));
+  assert.ok(parts.length >= 2);
+  for (const part of parts) assert.ok(esc(part).length <= MAX_MESSAGE_CHARS);
+  assert.strictEqual(parts.join('').length, MAX_MESSAGE_CHARS * 2 + 7);
+});
+
+test('paragraph breaks are preferred as split points', () => {
+  const paragraph = 'y'.repeat(MAX_MESSAGE_CHARS - 100);
+  const parts = splitForTelegram(paragraph + '\n\n' + paragraph);
+  assert.strictEqual(parts.length, 2);
+  assert.strictEqual(parts[0], paragraph);
+  assert.strictEqual(parts[1], paragraph);
+});
+
+test('empty text yields one empty part rather than nothing to send', () => {
+  assert.deepStrictEqual(splitForTelegram(''), ['']);
+});
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'back-seat-test-'));
 const transcript = path.join(tmp, 't.jsonl');

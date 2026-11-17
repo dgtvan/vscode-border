@@ -69,7 +69,11 @@ switch ($event) {
     'Stop' {
         $endpoint = 'stop'; $timeoutSeconds = 15; $wantsOutput = $true
     }
-    { $_ -in @('SessionStart', 'SessionEnd', 'Notification') } {
+    { $_ -in @('SessionStart', 'SessionEnd', 'Notification', 'UserPromptSubmit') } {
+        # Fire and forget. UserPromptSubmit in particular is on the path of
+        # every prompt you type, so it must never make the editor feel slow:
+        # the bridge answers as soon as it has queued the text, and a failure
+        # here is a missing mirror in Telegram, nothing more.
         $endpoint = 'event'; $timeoutSeconds = 10; $wantsOutput = $false
     }
     default { Exit-Silently }

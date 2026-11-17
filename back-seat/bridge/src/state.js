@@ -15,7 +15,9 @@ class State {
     this.data = { sessions: {}, topics: {} };
     this.load();
     this.queues = {}; // session id -> [text]; deliberately not persisted
+    this.queuedSince = {}; // session id -> when its oldest waiting message arrived
     this.prompts = new Map(); // prompt id -> pending permission request
+    this.couriersInFlight = new Set(); // sessions a courier is currently delivering to
   }
 
   load() {
@@ -80,14 +82,37 @@ class State {
 
   /** Queued Telegram instructions, delivered at the session's next turn boundary. */
   enqueue(sessionId, text) {
-    (this.queues[sessionId] = this.queues[sessionId] || []).push(text);
-    return this.queues[sessionId].length;
+    const queue = (this.queues[sessionId] = this.queues[sessionId] || []);
+    queue.push(text);
+    // When the oldest waiting message was queued, so a session that never ends
+    // a turn can be woken another way instead of waiting forever (courier.js).
+    if (!this.queuedSince[sessionId]) this.queuedSince[sessionId] = Date.now();
+    return queue.length;
   }
 
   drain(sessionId) {
     const queued = this.queues[sessionId] || [];
     this.queues[sessionId] = [];
+    delete this.queuedSince[sessionId];
     return queued;
+  }
+
+  /** Puts drained messages back at the front, for a delivery that failed. */
+  requeue(sessionId, messages) {
+    if (!messages || !messages.length) return;
+    const queue = (this.queues[sessionId] = this.queues[sessionId] || []);
+    queue.unshift(...messages);
+    if (!this.queuedSince[sessionId]) this.queuedSince[sessionId] = Date.now();
+  }
+
+  /** How long the oldest waiting message has waited, or 0 when none is. */
+  queuedForMs(sessionId) {
+    const since = this.queuedSince[sessionId];
+    return since ? Date.now() - since : 0;
+  }
+
+  sessionsWithQueue() {
+    return Object.keys(this.queues).filter((id) => (this.queues[id] || []).length > 0);
   }
 
   queueDepth(sessionId) {

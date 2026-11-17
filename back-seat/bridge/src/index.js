@@ -6,6 +6,7 @@ const configModule = require('./config');
 const { Telegram, esc } = require('./telegram');
 const { State } = require('./state');
 const { readNewAssistantText } = require('./transcript');
+const { deliverByCourier } = require('./courier');
 const {
   VERDICT_PREFIX,
   ANSWER_PREFIX,
@@ -65,6 +66,14 @@ async function sendToSession(session, text, options) {
   return tg.send(cfg.chatId, text, Object.assign({}, options, { threadId }));
 }
 
+// For text of unknown length -- a turn's reply, a prompt. Split across as many
+// messages as it takes rather than clipped, since Telegram refuses anything
+// over 4096 characters outright.
+async function sendPlainToSession(session, text, options) {
+  const threadId = await ensureTopic(session);
+  return tg.sendPlain(cfg.chatId, text, Object.assign({}, options, { threadId }));
+}
+
 /* ------------------------------------------------------- hook event intake */
 
 async function onSessionStart(payload) {
@@ -91,6 +100,26 @@ async function onSessionEnd(payload) {
     state.upsertSession(session.id, { topicClosed: true });
   } catch (err) {
     log('topic: could not close ' + session.threadId + ' (' + err.message + ')');
+  }
+}
+
+/**
+ * What you typed locally, mirrored into the session's topic.
+ *
+ * Without this the topic reads as a monologue -- answers with no visible
+ * question -- so following a session from a phone means guessing what prompted
+ * each reply.
+ */
+async function onUserPrompt(payload) {
+  const session = state.session(payload.session_id);
+  if (!session || !cfg.sendAssistantReplies) return;
+  state.markLive(payload.session_id);
+  const prompt = (payload.prompt || '').trim();
+  if (!prompt) return;
+  try {
+    await sendPlainToSession(session, prompt, { prefix: '<b>›</b> ' });
+  } catch (err) {
+    log('prompt: could not mirror for ' + session.id.slice(0, 8) + ' (' + err.message + ')');
   }
 }
 
@@ -125,12 +154,14 @@ async function onStop(payload) {
       transcriptPath: payload.transcript_path,
     });
     if (read.text) {
+      // maxReplyChars caps how much of a turn is worth forwarding at all; what
+      // does get forwarded is split across messages, not truncated to one.
       const clipped =
         read.text.length > cfg.maxReplyChars
           ? read.text.slice(0, cfg.maxReplyChars) + '\n[...]'
           : read.text;
       try {
-        await sendToSession(session, esc(clipped));
+        await sendPlainToSession(session, clipped);
       } catch (err) {
         log('stop: could not send reply for ' + session.id.slice(0, 8) + ' (' + err.message + ')');
       }
@@ -253,6 +284,7 @@ const server = http.createServer(async function (req, res) {
       if (event === 'SessionStart') await onSessionStart(payload);
       else if (event === 'SessionEnd') await onSessionEnd(payload);
       else if (event === 'Notification') await onNotification(payload);
+      else if (event === 'UserPromptSubmit') await onUserPrompt(payload);
       return reply(200, {});
     }
     if (req.url === '/health') return reply(200, { ok: true, sessions: state.liveSessions().length });
@@ -384,6 +416,50 @@ async function handleMessage(msg) {
   );
 }
 
+/**
+ * Anything still waiting after the grace period gets a courier.
+ *
+ * The grace exists so the free path wins when it can: a session mid-turn will
+ * end that turn and take the message through its `Stop` hook at no cost. Only
+ * what is still sitting there afterwards -- a session idle with no turn coming
+ * -- is worth spending a courier on.
+ */
+async function sweepStuckQueues() {
+  if (!cfg.idleCourierAfterMs) return; // 0 turns the courier off
+  for (const sessionId of state.sessionsWithQueue()) {
+    if (state.queuedForMs(sessionId) < cfg.idleCourierAfterMs) continue;
+    const session = state.session(sessionId);
+    if (!session || session.ended) continue;
+    if (state.couriersInFlight.has(sessionId)) continue;
+
+    // Taken out of the queue before delivery, so the Stop hook can't hand the
+    // same message over a second time; put back if the courier fails.
+    const queued = state.drain(sessionId);
+    if (!queued.length) continue;
+    state.couriersInFlight.add(sessionId);
+    log('courier: ' + sessionId.slice(0, 8) + ' has not ended a turn, waking it with ' + queued.length + ' message(s)');
+    try {
+      await deliverByCourier({
+        session: session,
+        text: queued.join('\n\n'),
+        stateDir: cfg.stateDir,
+        model: cfg.courierModel,
+        log: log,
+      });
+      await sendToSession(session, '<i>Delivered to the session.</i>').catch(function () {});
+    } catch (err) {
+      state.requeue(sessionId, queued);
+      log('courier: ' + sessionId.slice(0, 8) + ' failed -- ' + err.message);
+      await sendToSession(
+        session,
+        '<i>Could not wake the session: ' + esc(err.message) + '. It stays queued for its next turn.</i>'
+      ).catch(function () {});
+    } finally {
+      state.couriersInFlight.delete(sessionId);
+    }
+  }
+}
+
 async function pollLoop() {
   for (;;) {
     try {
@@ -508,6 +584,14 @@ server.listen(cfg.port, '127.0.0.1', function () {
   setInterval(writeHeartbeat, HEARTBEAT_MS).unref();
   log('bridge listening on 127.0.0.1:' + cfg.port + '; ' + state.liveSessions().length + ' session(s) known');
   pollLoop();
+  // Separate from the Telegram poll loop: a long poll blocks for up to
+  // pollTimeoutSeconds, and a message waiting on an idle session should not
+  // have to wait for that to come round.
+  setInterval(function () {
+    sweepStuckQueues().catch(function (err) {
+      log('courier sweep: ' + err.message);
+    });
+  }, 5000).unref();
 });
 process.on('SIGINT', shutdown);
 process.on('SIGTERM', shutdown);

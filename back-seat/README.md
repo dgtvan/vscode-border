@@ -32,7 +32,9 @@ start, autostart or keep alive.
 | Says when it's broken | A dot at the left end of the hub's usage strip. Hover it for the detail. |
 | Tells sessions apart | One Telegram forum topic per session, named `<folder> #<short-id>`. |
 | Shows Claude's replies | Read from the session's transcript at the end of each turn. |
-| Takes instructions | A message in a topic is delivered when that session next finishes a turn. |
+| Takes instructions | A message in a topic becomes that session's next instruction -- at its next turn boundary, or via a courier if it is sitting idle. |
+| Mirrors your prompts | What you type in the editor appears in the topic too, so it reads as a conversation rather than a monologue. |
+| Survives long replies | Anything too long for one Telegram message is split across several, numbered. |
 | Answers tool approvals | `Allow` / `Deny` buttons, answered through the `PermissionRequest` hook. |
 | Answers questions | An `AskUserQuestion` prompt becomes one button per option. |
 
@@ -76,7 +78,9 @@ Build once (`.\build.ps1`) and the app seeds `bin\back-seat\config.json` from
 | `permissionTimeoutMs` | How long a prompt waits for a Telegram answer. Default 9 minutes. |
 | `permissionTimeoutFallback` | `no-decision` (default) hands the prompt back to the editor; `deny` refuses it. |
 | `sendAssistantReplies` | Send Claude's prose to Telegram at the end of each turn. |
-| `maxReplyChars` | Longer replies are clipped. |
+| `maxReplyChars` | How much of a turn's reply is worth forwarding at all. What is forwarded gets split across messages, not truncated. |
+| `idleCourierAfterMs` | How long a queued message waits for the free `Stop` path before a courier wakes the session. `0` disables the courier. |
+| `courierModel` | Model the courier runs on. Haiku by default; it only has to call two tools. |
 
 `statusDir` is optional: without it the bridge finds vscode-border's session status files on its own,
 whether it is running from `bin\back-seat\` or straight out of the repo.
@@ -151,10 +155,27 @@ What is documented and works is a hook's return value. A `Stop` hook returning
 path back-seat uses, and it costs nothing in the normal case, because the moment you want to send an
 instruction is usually the moment Claude has just finished something.
 
-The consequence worth knowing: a session that is **idle** — no turn running, so no `Stop` coming —
-will not pick up a queued message until you prompt it locally or it ends a turn for some other reason.
-The message is not lost; it waits. Waking a long-idle session needs either the inbox socket's message
-format or a resume launched from outside the panel, and neither is in this version.
+A session that is **idle** has no turn to end, so the `Stop` path never comes round for it — and that is
+exactly the session you want to reach from your phone. So anything still queued after
+`idleCourierAfterMs` (45s by default) gets a **courier**: a throwaway headless session whose only job is
+to call `SendMessage` at the target and exit. Claude Code's documented behaviour does the rest — a
+message arriving at an idle session starts a new turn there.
+
+The grace period is what keeps this cheap. A session mid-turn ends that turn and takes the message
+through its own `Stop` hook for nothing; only what is still stuck afterwards costs a courier, which is
+one model turn on Haiku. Set `idleCourierAfterMs` to 0 to turn the courier off and go back to waiting
+for a turn boundary.
+
+Addressing is the awkward part. `ListAgents` gives a courier a session's name and status, but neither its
+id nor — while Remote Control is connected — its working directory. A name begins with its folder
+(`vscode-border-32`), so that is the handle: one match is the target, several means prefer the idle one,
+and anything still ambiguous is refused rather than guessed. A message delivered to the wrong session
+would be worse than one that waits.
+
+The courier runs with hooks disabled and from a neutral directory. Otherwise it would be a Claude Code
+session like any other: it would fire back-seat's own hooks and earn itself a Telegram topic, and —
+being named after its working directory — a courier started in the target's folder would be named like
+the very session it is looking for.
 
 ## Why a blocking hook, and what happens when it fails
 
@@ -179,7 +200,7 @@ its prompt is gone decides nothing rather than landing on a later, unrelated pro
 
 ## Limits
 
-- **An idle session waits.** See above: delivery happens at a turn boundary.
+- **An idle session costs a courier.** Free delivery needs a turn boundary; see above.
 - **One question at a time.** An `AskUserQuestion` prompt with several questions shows the first one and
   answers only that; the message says so. Whether Claude Code accepts a partial `answers` map or re-asks
   has not been tested.

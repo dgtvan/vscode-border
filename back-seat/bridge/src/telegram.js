@@ -53,6 +53,26 @@ class Telegram {
     return updates;
   }
 
+  /**
+   * Sends plain text, split across as many messages as it takes, escaping each
+   * part. Use this for anything whose length isn't known in advance -- a turn's
+   * reply, a prompt, a pasted log. Parts are numbered when there is more than
+   * one, so a long answer doesn't read as several unrelated messages.
+   *
+   * Sent in order and awaited one at a time: Telegram would otherwise be free
+   * to deliver part 3 before part 1.
+   */
+  async sendPlain(chatId, text, { threadId, prefix } = {}) {
+    const parts = splitForTelegram(String(text));
+    const results = [];
+    for (let i = 0; i < parts.length; i++) {
+      const header = parts.length > 1 ? '<i>' + (i + 1) + '/' + parts.length + '</i>\n' : '';
+      const lead = i === 0 && prefix ? prefix : '';
+      results.push(await this.send(chatId, header + lead + esc(parts[i]), { threadId }));
+    }
+    return results;
+  }
+
   send(chatId, text, { threadId, keyboard } = {}) {
     const body = { chat_id: chatId, text, parse_mode: 'HTML', disable_web_page_preview: true };
     if (threadId) body.message_thread_id = threadId;
@@ -85,6 +105,73 @@ class Telegram {
   }
 }
 
+// Telegram refuses a sendMessage body over 4096 characters, and a long turn's
+// reply or a pasted stack trace goes past that easily. Leave room under the
+// limit: escaping expands (& becomes &amp;), a part header may be added, and
+// being refused outright is far worse than one extra message.
+const MAX_MESSAGE_CHARS = 3600;
+
+/**
+ * Splits plain text into chunks whose *escaped* length fits a Telegram message.
+ *
+ * Splitting happens on the plain text rather than the escaped text on purpose:
+ * cutting escaped text could land inside an entity like `&amp;` and Telegram
+ * would reject the part. Prefers paragraph breaks, then line breaks, and only
+ * cuts mid-line when a single line is itself too long.
+ */
+function splitForTelegram(text, limit = MAX_MESSAGE_CHARS) {
+  const parts = [];
+  let current = '';
+
+  const escapedLength = (s) => esc(s).length;
+  const flush = () => {
+    if (current.length) parts.push(current);
+    current = '';
+  };
+  const pushPiece = (piece, separator) => {
+    const candidate = current ? current + separator + piece : piece;
+    if (escapedLength(candidate) <= limit) {
+      current = candidate;
+      return true;
+    }
+    return false;
+  };
+
+  // A line too long to ever fit, cut to the escaped budget a character at a time.
+  const hardSplit = (line) => {
+    let buffer = '';
+    for (const ch of line) {
+      if (escapedLength(buffer + ch) > limit) {
+        parts.push(buffer);
+        buffer = ch;
+      } else {
+        buffer += ch;
+      }
+    }
+    return buffer;
+  };
+
+  for (const paragraph of String(text).split('\n\n')) {
+    if (pushPiece(paragraph, '\n\n')) continue;
+    flush();
+    if (escapedLength(paragraph) <= limit) {
+      current = paragraph;
+      continue;
+    }
+    for (const line of paragraph.split('\n')) {
+      if (pushPiece(line, '\n')) continue;
+      flush();
+      if (escapedLength(line) <= limit) {
+        current = line;
+      } else {
+        current = hardSplit(line);
+      }
+    }
+  }
+  flush();
+  return parts.length ? parts : [''];
+}
+
 /** Telegram sends HTML; escape anything that came from a tool input or a path. */
 function esc(s) {
   return String(s === undefined || s === null ? '' : s)
@@ -93,4 +180,4 @@ function esc(s) {
     .replace(/>/g, '&gt;');
 }
 
-module.exports = { Telegram, esc };
+module.exports = { Telegram, esc, splitForTelegram, MAX_MESSAGE_CHARS };

@@ -17,7 +17,12 @@ const DEFAULTS = {
   permissionTimeoutMs: 540000,
   permissionTimeoutFallback: 'no-decision',
   sendAssistantReplies: true,
-  maxReplyChars: 3500,
+  maxReplyChars: 20000,
+  // How long a queued message waits for the free path -- the session's own Stop
+  // hook -- before a courier is spent on waking it (courier.js). 0 disables the
+  // courier, and messages then wait for a turn to end, however long that takes.
+  idleCourierAfterMs: 45000,
+  courierModel: 'claude-haiku-5-5',
 };
 
 /**

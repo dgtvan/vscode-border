@@ -47,8 +47,8 @@ ClaudeHookSpec HookSpec() {
     spec.scriptPath = RootDir() + L"\\hooks\\back-seat-hook.ps1";
     spec.manifestPath = GetExeDir() + L"\\back_seat_hooks_installed.ini";
     spec.events = {
-        {L"SessionStart", 15}, {L"SessionEnd", 15}, {L"Notification", 15},
-        {L"Stop", 30},         {L"PermissionRequest", 600},
+        {L"SessionStart", 15},    {L"SessionEnd", 15},        {L"Notification", 15},
+        {L"UserPromptSubmit", 15}, {L"Stop", 30},             {L"PermissionRequest", 600},
     };
     return spec;
 }
