@@ -139,8 +139,8 @@ the taskbar -- using the same labels and colors as the border chips, so you
 can find and switch between windows at a glance. It includes minimized
 windows, so it doubles as a restore list. Enable it with
 `show_project_list=true`. A plain right-click on an item opens a context
-menu (**Reopen As**, **Copy Directory Path** / **Open Directory in File
-Explorer** for the window's folder, **Fit to Screen**, **Note**, **Set Alias**, **Add to Favourites** and **Close Window**
+menu (**Note**, **Reopen As**, **Copy Directory Path** / **Open Directory in
+File Explorer** for the window's folder, **Fit to Screen**, **Set Alias**, **Add to Favourites** and **Close Window**
 -- see below).
 
 ![The hub band above the taskbar: project chips on the left, usage rings on the right](assets/hub-bar.png)
@@ -218,11 +218,14 @@ apply to.
 
 Right-clicking a HUD item (or its border label chip -- both act on the same
 window) opens a menu of everything you can do with that window's project,
-grouped top to bottom: reopen, AI CLI, directory actions, note, alias
+grouped top to bottom: note, reopen, AI CLI, directory actions, alias
 actions, favourites, close.
 
 ![Context menu on a HUD item, showing the directory, alias and favourites groups](assets/item-menu.png)
 
+- **Note** opens a scratch pad for that project -- see
+  [notes](#project-list-hud-notes) below. It sits at the top because, unlike
+  everything under it, it's about the project rather than about the window.
 - **Reopen As** is a submenu of the other [assistant profiles](#assistant-profiles)
   (every configured one but the window's own): picking one closes the
   window (VS Code still asks about unsaved changes) and, once it's gone,
@@ -247,8 +250,6 @@ actions, favourites, close.
   unplugging a monitor, say): it un-maximizes it, sizes it to 75% of the
   screen's width and height (not counting the taskbar) and centers it, on
   whichever monitor most of the window is on.
-- **Note...** opens a scratch pad for that project -- see
-  [notes](#project-list-hud-notes) below.
 - **Set Alias...** / **Clear Alias** rename how the window displays -- see
   [aliases](#project-list-hud-aliases) below.
 - **Add to Favourites** / **Remove from Favourites** save or drop that
@@ -270,17 +271,47 @@ alias.
 
 ### Project list HUD notes
 
-**Note...** on an item's right-click menu opens a popover above the hub: one
-large text box holding whatever you want to keep against that project --
-what you were in the middle of, a ticket number, a command you keep
-forgetting. There is no Save button. Everything typed is written by itself
-300 ms after you stop typing, again whenever the popover loses focus, and
-again when it closes, so nothing is ever more than a moment away from being
-on disk. **Close** (or Escape, or the window's X) shuts it. If the text can't be
+**Note** on an item's right-click menu -- the first item there, since it's
+about the project rather than about the window -- opens a popover above the
+hub: one large text box holding whatever you want to keep against that
+project: what you were in the middle of, a ticket number, a command you keep
+forgetting.
+
+There is no Save button. Every edit is kept in memory as you make it, and
+the note is written to disk in one go once you've been idle for 5 seconds,
+so a burst of typing costs one write rather than dozens and an untouched
+note writes nothing at all. It's also written whenever the popover loses
+focus and again when it closes, so stopping to do something else, or
+shutting the popover, puts it on disk immediately rather than waiting out
+the idle delay. The gap that batching leaves is small but real: if the
+machine dies mid-sentence, up to the last 5 seconds of typing was only ever
+in memory.
+
+**Close** (or Escape, or the window's X) shuts it. If the text can't be
 saved -- the write failed, or the text box couldn't be read to save from --
 closing asks first, with "keep it open so I can copy the text out" as the
 default answer, rather than discarding anything quietly or trapping you in a
 popover that won't close.
+
+### Undoing a note
+
+**Undo** steps the note back to how it was before your last edit, and keeps
+stepping back each time you press it. The history is the popover's own: it
+starts when you open the note and is gone when you close it, so Undo offers
+this session's edits, not a log of the note over time.
+
+A run of typing collapses into one step, so Undo gives back a phrase rather
+than a character at a time, while anything that replaces the note at a
+stroke -- filling it from a template, or another Undo -- is always its own
+step. The oldest entry kept is always the note exactly as it was when you
+opened the popover, however much you type afterwards, so there is a way back
+to where you started even after a long session. Undo is greyed out when
+there's nothing to go back to.
+
+This is separate from the text box's own Ctrl+Z, which still works for
+ordinary typing. Undo deals in whole versions of the note, including the one
+a template replaced -- which the control's own undo doesn't cover, since
+that text was put in by the app rather than typed.
 
 URLs are picked out as you type and drawn as links -- blue and underlined.
 **Ctrl+left-click** a link to open it in your browser; a plain click just

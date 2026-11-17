@@ -26,6 +26,19 @@ std::string ReadFileBytes(const std::wstring& path) {
     return buf;
 }
 
+bool WriteFileBytesAtomic(const std::wstring& path, const std::string& content) {
+    std::wstring temp = path + L".tmp";
+    if (!WriteFileBytes(temp, content)) return false;
+    // MOVEFILE_WRITE_THROUGH so the rename is on disk before this returns,
+    // rather than only in the cache.
+    if (!MoveFileExW(temp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        Log(L"file_util: failed to replace %ls, lastError=%lu", path.c_str(), GetLastError());
+        DeleteFileW(temp.c_str());
+        return false;
+    }
+    return true;
+}
+
 bool WriteFileBytes(const std::wstring& path, const std::string& content) {
     HANDLE h = CreateFileW(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr,
                             CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
