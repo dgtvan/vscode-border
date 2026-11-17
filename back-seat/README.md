@@ -29,7 +29,7 @@ start, autostart or keep alive.
 | Reaches every session | Each session registers itself through a `SessionStart` hook. One bot, one poller, all sessions. |
 | Works across profiles | The app installs the hooks in every Claude account in `config.ini`, and removes them from an account you drop. |
 | Stays running | The bridge is the app's child, in a job object: it starts with the app, is relaunched if it dies, and never outlives it. |
-| Says when it's broken | A hub indicator next to the usage rings: running, cut off from Telegram, or down. |
+| Says when it's broken | A dot at the left end of the hub's usage strip. Hover it for the detail. |
 | Tells sessions apart | One Telegram forum topic per session, named `<folder> #<short-id>`. |
 | Shows Claude's replies | Read from the session's transcript at the end of each turn. |
 | Takes instructions | A message in a topic is delivered when that session next finishes a turn. |
@@ -198,6 +198,22 @@ its prompt is gone decides nothing rather than landing on a later, unrelated pro
 - The bridge refuses to start with an empty `allowedUserIds`.
 - It listens on `127.0.0.1` only.
 - Tool inputs and paths are HTML-escaped before going to Telegram.
+
+## The hub dot
+
+At the left end of the usage strip, with the detail on hover:
+
+| | |
+|---|---|
+| steady green | running and polling Telegram |
+| pulsing yellow | starting, or waiting for its first poll (up to `pollTimeoutSeconds`) |
+| pulsing amber | running but cut off from Telegram |
+| pulsing red outline | should be running and isn't -- no config, no `node`, or it keeps dying |
+| nothing | `back_seat_enabled=false`; the strip reserves no space for it |
+
+Down is drawn hollow rather than just another colour, because absence is the state you would otherwise
+never find out about: an unsupervised bridge dying silently is exactly what went wrong before this was a
+module of the app.
 
 ## How it fits into vscode-border
 

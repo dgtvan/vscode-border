@@ -2,6 +2,7 @@
 
 #include "ai_cli.h"
 #include "assistant_profile.h"
+#include "back_seat.h"
 #include "codex_usage.h"
 #include "favourites.h"
 #include "focus_trace.h"
@@ -66,6 +67,12 @@ static const int kRingCells[8][2] = {
 static const int kUsageRingPad = 3, kUsageRingBadgeGap = 3, kUsageRingGap = 4;
 static const double kUsageWarnPercent = 70, kUsageCriticalPercent = 90;
 static const UINT kUsageUnavailablePulseMs = 1600; // one fade out and back in of the "!" (see DrawUsageRings)
+
+// back-seat's indicator (back_seat.h), a dot at the left end of the usage strip.
+// It shares the strip's hover/tooltip machinery by taking a sentinel value in
+// usageHoverRing, rather than growing a second one just for it.
+static const int kBackSeatHoverIndex = -2;
+static const int kBackSeatDotPad = 3;
 static const COLORREF kUsageTrackColor = RGB(84, 89, 96),
                       kUsageOkColor = RGB(63, 174, 106), kUsageWarnColor = RGB(224, 165, 38),
                       kUsageCriticalColor = RGB(224, 81, 59), kUsageStaleColor = RGB(138, 148, 156);
@@ -136,6 +143,8 @@ struct ProjectListHudState {
     COLORREF newWindowButtonColor = RGB(0, 0, 0);
     std::vector<ProjectListHudUsageRing> usageRings;
     std::vector<RECT> usageRingRects; // within usageStrip's own client area
+    BackSeatStatus backSeat;   // refreshed on every strip sync (GetBackSeatStatus is cached)
+    RECT backSeatRect = {};    // the back-seat dot, within usageStrip's client area; empty when off
     HWND usageStrip = nullptr;  // the rings' own window, at the right end of the band (see SyncUsageStrip)
     int usageHoverRing = -1;    // ring group under the cursor, -1 for none
     bool usageTrackingMouseLeave = false;
@@ -254,6 +263,25 @@ static int ActionButtonsRowWidth(const ProjectListHudState* state) {
     return count > 0 ? count * state->rowHeight + (count - 1) * kProjectListGap : 0;
 }
 
+// The back-seat dot's cell at the left end of the strip, or 0 when back-seat is
+// off -- nothing is drawn and nothing is reserved.
+static int BackSeatCellWidth(const ProjectListHudState* state) {
+    if (!state || state->backSeat.state == BackSeatState::Disabled) return 0;
+    return 2 * kBackSeatDotPad + std::max(8, state->rowHeight * 45 / 100);
+}
+
+// Whether the dot's current state is one that pulses, which is what decides
+// whether the hub's animation timer has to keep running for it.
+static bool BackSeatDotAnimates(const ProjectListHudState* state) {
+    if (!state) return false;
+    switch (state->backSeat.state) {
+        case BackSeatState::Starting:
+        case BackSeatState::Degraded:
+        case BackSeatState::Down: return true;
+        default: return false;
+    }
+}
+
 static int UsageRingGroupWidth(const ProjectListHudState* state, const ProjectListHudUsageRing& ring) {
     return 2 * kUsageRingPad + (ring.showProfileIcon ? kProfileIconSize + kUsageRingBadgeGap : 0) + state->rowHeight;
 }
@@ -261,7 +289,10 @@ static int UsageRingGroupWidth(const ProjectListHudState* state, const ProjectLi
 static int UsageRingsRowWidth(const ProjectListHudState* state) {
     int width = 0;
     for (const ProjectListHudUsageRing& ring : state->usageRings) width += UsageRingGroupWidth(state, ring);
-    return width + (state->usageRings.empty() ? 0 : ((int)state->usageRings.size() - 1) * kUsageRingGap);
+    width += state->usageRings.empty() ? 0 : ((int)state->usageRings.size() - 1) * kUsageRingGap;
+    int backSeat = BackSeatCellWidth(state);
+    if (backSeat > 0) width += backSeat + (state->usageRings.empty() ? 0 : kUsageRingGap);
+    return width;
 }
 
 // Space the action buttons take at the end of the strip,
@@ -360,6 +391,12 @@ static void RebuildItemRects(ProjectListHudState* state) {
     }
     state->usageRingRects.clear();
     x = 0;
+    state->backSeatRect = RECT{};
+    if (int backSeatWidth = BackSeatCellWidth(state)) {
+        state->backSeatRect = {x, 0, x + backSeatWidth, size};
+        x += backSeatWidth;
+        if (!state->usageRings.empty()) x += kUsageRingGap;
+    }
     for (const ProjectListHudUsageRing& ring : state->usageRings) {
         int w = UsageRingGroupWidth(state, ring);
         state->usageRingRects.push_back({x, 0, x + w, size});
@@ -2202,6 +2239,24 @@ static void SyncUsageTooltip(HWND hud, ProjectListHudState* state) {
     (void)hud; // the rings live in their own window, state->usageStrip
     if (!state) return;
     int ring = state->usageStrip && IsWindowVisible(state->usageStrip) ? state->usageHoverRing : -1;
+    if (ring == kBackSeatHoverIndex && state->backSeat.state != BackSeatState::Disabled) {
+        RECT strip;
+        GetWindowRect(state->usageStrip, &strip);
+        const RECT& r = state->backSeatRect;
+        RECT anchor = {strip.left + r.left, strip.top + r.top, strip.left + r.right, strip.top + r.bottom};
+        const wchar_t* heading = L"back-seat";
+        switch (state->backSeat.state) {
+            case BackSeatState::Running: heading = L"back-seat: on"; break;
+            case BackSeatState::Starting: heading = L"back-seat: starting"; break;
+            case BackSeatState::Degraded: heading = L"back-seat: no Telegram"; break;
+            case BackSeatState::Down: heading = L"back-seat: not running"; break;
+            case BackSeatState::Disabled: break;
+        }
+        std::wstring text = heading;
+        if (!state->backSeat.detail.empty()) text += L"\n" + state->backSeat.detail;
+        ShowHudTooltip(state, ProjectListHudState::TooltipRing, text, anchor);
+        return;
+    }
     if (ring < 0 || ring >= (int)state->usageRings.size() || ring >= (int)state->usageRingRects.size()) {
         ShowHudTooltip(state, ProjectListHudState::TooltipRing, L"", RECT{});
         return;
@@ -2257,6 +2312,10 @@ static LRESULT CALLBACK UsageStripWndProc(HWND hwnd, UINT msg, WPARAM wParam, LP
         case WM_MOUSEMOVE: {
             if (!state) break;
             int x = GET_X_LPARAM(lParam), y = GET_Y_LPARAM(lParam), hit = -1;
+            const RECT& bs = state->backSeatRect;
+            if (bs.right > bs.left && x >= bs.left && x < bs.right && y >= bs.top && y < bs.bottom) {
+                hit = kBackSeatHoverIndex;
+            }
             for (size_t j = 0; j < state->usageRingRects.size(); j++) {
                 const RECT& r = state->usageRingRects[j];
                 if (x >= r.left && x < r.right && y >= r.top && y < r.bottom) hit = (int)j;
@@ -2552,7 +2611,7 @@ static LRESULT CALLBACK ProjectListHudWndProc(HWND hwnd, UINT msg, WPARAM wParam
                 RenderProjectListHud(hwnd, state);
                 bool ringPulsing = std::any_of(state->usageRings.begin(), state->usageRings.end(),
                                                [](const ProjectListHudUsageRing& r) { return r.unavailable; });
-                if (ringPulsing) SyncUsageStrip(hwnd, state);
+                if (ringPulsing || BackSeatDotAnimates(state)) SyncUsageStrip(hwnd, state);
             }
             return 0;
         case WM_MOUSELEAVE:
@@ -3165,6 +3224,81 @@ static COLORREF UsageRingColor(double percent, bool stale) {
 // `item`: the chip in the profile's own color, its icon, the twin
 // rings -- antialiased by supersampling -- then the same opacity pass as
 // DrawHudItem.
+// back-seat's dot: one glance at the hub should answer "can I drive this from
+// my phone right now".
+//
+// Running is a quiet filled dot. Anything else is deliberately harder to miss:
+// Degraded and Down pulse, and Down is drawn as a hollow ring so it reads as
+// absence rather than as another colour -- the state you most need to notice is
+// also the one you would otherwise never find out about.
+static void DrawBackSeatDot(UINT32* pixels, int width, int height, const RECT& cell,
+                            const BackSeatStatus& status) {
+    if (status.state == BackSeatState::Disabled) return;
+
+    COLORREF color = RGB(52, 199, 89); // Running, matching the "waiting" green
+    bool hollow = false, pulses = false;
+    switch (status.state) {
+        case BackSeatState::Running: break;
+        case BackSeatState::Starting:
+            color = RGB(255, 204, 0);
+            pulses = true;
+            break;
+        case BackSeatState::Degraded:
+            color = RGB(255, 159, 10);
+            pulses = true;
+            break;
+        case BackSeatState::Down:
+            color = RGB(220, 38, 38);
+            hollow = true;
+            pulses = true;
+            break;
+        case BackSeatState::Disabled: return;
+    }
+
+    double strength = 1.0;
+    if (pulses) {
+        const double kPi = 3.14159265358979323846;
+        double phase = (GetTickCount64() % kUsageUnavailablePulseMs) / (double)kUsageUnavailablePulseMs * 2 * kPi;
+        strength = 0.35 + 0.65 * (0.5 + 0.5 * cos(phase));
+    }
+
+    double radius = (std::min((double)(cell.right - cell.left) - 2 * kBackSeatDotPad,
+                              (double)(cell.bottom - cell.top)) ) / 2.0;
+    if (radius < 2) return;
+    double cx = cell.left + kBackSeatDotPad + radius, cy = (cell.top + cell.bottom) / 2.0;
+    double stroke = std::max(1.6, radius * 0.42); // only used when hollow
+    double inner = hollow ? radius - stroke : 0;
+
+    int rowStart = std::max((int)cell.top, 0), rowEnd = std::min((int)cell.bottom, height);
+    int colStart = std::max((int)cell.left, 0), colEnd = std::min((int)cell.right, width);
+    const int kSamples = 4;
+    for (int row = rowStart; row < rowEnd; row++) {
+        for (int col = colStart; col < colEnd; col++) {
+            // Supersampled coverage, the same way DrawUsageRings softens its
+            // bands -- a 10px dot with hard edges looks like a bug.
+            int hits = 0;
+            for (int sy = 0; sy < kSamples; sy++) {
+                for (int sx = 0; sx < kSamples; sx++) {
+                    double px = col + (sx + 0.5) / kSamples, py = row + (sy + 0.5) / kSamples;
+                    double d = sqrt((px - cx) * (px - cx) + (py - cy) * (py - cy));
+                    if (d <= radius && (!hollow || d >= inner)) hits++;
+                }
+            }
+            if (!hits) continue;
+            double coverage = (double)hits / (kSamples * kSamples) * strength;
+            UINT32 dst = pixels[row * width + col];
+            int dr = (dst >> 16) & 0xFF, dg = (dst >> 8) & 0xFF, db = dst & 0xFF;
+            int da = (dst >> 24) & 0xFF;
+            int sr = GetRValue(color), sg = GetGValue(color), sb = GetBValue(color);
+            int r = (int)(sr * coverage + dr * (1 - coverage));
+            int g = (int)(sg * coverage + dg * (1 - coverage));
+            int b = (int)(sb * coverage + db * (1 - coverage));
+            int a = (int)(255 * coverage + da * (1 - coverage));
+            pixels[row * width + col] = ((UINT32)a << 24) | ((UINT32)r << 16) | ((UINT32)g << 8) | (UINT32)b;
+        }
+    }
+}
+
 static void DrawUsageRings(UINT32* pixels, int width, int height, int rowHeight, const RECT& item,
                            const ProjectListHudUsageRing& ring, int opacity) {
     int rowStart = std::max((int)item.top, 0), rowEnd = std::min((int)item.bottom, height);
@@ -3465,6 +3599,11 @@ static void PaintDragGhost(ProjectListHudState* state) {
 // the band level with it, freshly painted; hides it otherwise.
 static void SyncUsageStrip(HWND hud, ProjectListHudState* state) {
     if (!state || !state->usageStrip) return;
+    // Before the width is measured: whether back-seat is on decides whether the
+    // strip reserves a cell for its dot.
+    BackSeatState wasState = state->backSeat.state;
+    state->backSeat = GetBackSeatStatus();
+    if (state->backSeat.state != wasState) RebuildItemRects(state);
     int width = UsageRingsRowWidth(state), height = state->rowHeight;
     if (!IsWindowVisible(hud) || width <= 0 || height <= 0) {
         if (IsWindowVisible(state->usageStrip)) ShowWindow(state->usageStrip, SW_HIDE);
@@ -3496,6 +3635,7 @@ static void SyncUsageStrip(HWND hud, ProjectListHudState* state) {
             DrawUsageRings(pixels, width, height, height, state->usageRingRects[j], state->usageRings[j],
                            state->normalOpacity);
         }
+        DrawBackSeatDot(pixels, width, height, state->backSeatRect, state->backSeat);
         POINT ptDst = {(int)state->dockRect.right - width, state->y}, ptSrc = {0, 0};
         SIZE sz = {width, height};
         BLENDFUNCTION blend = {AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
@@ -3722,7 +3862,8 @@ void UpdateProjectListHud(HWND hud, const std::vector<ProjectListHudEntry>& entr
     bool anyAnimating = std::any_of(sorted.begin(), sorted.end(), [](const ProjectListHudEntry& e) {
         return e.loading || e.claudeStatus == ClaudeStatus::Working || e.claudeStatus == ClaudeStatus::Attention;
     }) || std::any_of(state->usageRings.begin(), state->usageRings.end(),
-                      [](const ProjectListHudUsageRing& r) { return r.unavailable; });
+                      [](const ProjectListHudUsageRing& r) { return r.unavailable; }) ||
+                      BackSeatDotAnimates(state);
     if (anyAnimating && !state->pulseTimerActive) {
         SetTimer(hud, kClaudePulseTimerId, kClaudePulseIntervalMs, nullptr);
         state->pulseTimerActive = true;
@@ -3732,6 +3873,9 @@ void UpdateProjectListHud(HWND hud, const std::vector<ProjectListHudEntry>& entr
     }
 
     if (state->usageHoverRing >= (int)state->usageRings.size()) state->usageHoverRing = -1;
+    if (state->usageHoverRing == kBackSeatHoverIndex && state->backSeat.state == BackSeatState::Disabled) {
+        state->usageHoverRing = -1;
+    }
 
     RenderProjectListHud(hud, state);
     PositionProjectListHud(hud, state); // also syncs the rings' strip

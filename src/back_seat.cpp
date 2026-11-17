@@ -306,6 +306,15 @@ void ShutdownBackSeat() {
 }
 
 BackSeatStatus GetBackSeatStatus() {
+    // The hub asks on every sync, which is often, and every answer costs a
+    // small file read. The heartbeat only changes every 10s, so a one-second
+    // cache keeps this free without the indicator ever looking stale.
+    static ULONGLONG cachedAtMs = 0;
+    static BackSeatStatus cached;
+    ULONGLONG nowMs = GetTickCount64();
+    if (cachedAtMs != 0 && nowMs - cachedAtMs < 1000) return cached;
+
+    auto compute = []() -> BackSeatStatus {
     BackSeatStatus status;
     if (!g_sup.enabled) {
         status.state = BackSeatState::Disabled;
@@ -340,4 +349,9 @@ BackSeatStatus GetBackSeatStatus() {
     status.state = BackSeatState::Running;
     status.detail = L"driving " + std::to_wstring(hb.sessions) + L" session(s) from Telegram";
     return status;
+    };
+
+    cached = compute();
+    cachedAtMs = nowMs;
+    return cached;
 }

@@ -124,6 +124,7 @@ first build):
 | `ai_cli_terminal` | Which terminal an [AI CLI launch](#ai-cli-launches) opens in: `auto` (Windows Terminal when installed, else a console window), `windows-terminal`, or `cmd`. Default `auto`. |
 | `usage_meter_enabled` | Show usage rings at the right end of the project list HUD (`true`/`false` -- see [Claude usage rings](#claude-usage-rings) and [Codex usage rings](#codex-usage-rings)). Default `true`; also the master switch for Codex rings. |
 | `usage_meter_refresh_minutes` | How often to re-read Claude and enabled Codex usage, in minutes (1-60). Default `5`. |
+| `back_seat_enabled` | Drive this machine's Claude Code sessions from a Telegram conversation (`true`/`false`). Installs back-seat's hooks into every configured Claude account and runs its bridge as a child of this app, with a status dot at the left end of the usage strip. Default `false`; needs a bot token first -- see [back-seat/README.md](back-seat/README.md). |
 | `profile_<N>_type` / `_profile_path` | Ten shared assistant account slots: `Claude`, `Codex`, or `None`. Empty type or path means no assistant. Paths are explicit absolute folders; no implicit default account. See [Assistant profiles](#assistant-profiles). |
 | `profile_<N>_name` / `_icon` / `_color` / `_ring_badge` | Shared names, image/base64 icons, ring background colors and badge visibility. |
 | `profile_<N>_usage_enabled` | Show this account's usage rings (`true`/`false`, empty defaults to `true`). `usage_meter_enabled` is the master switch. |
@@ -1035,6 +1036,15 @@ to pick up worktrees created after the app started.
   registrations in every Claude profile's `settings.json`, reads the per-session status files
   `claude_status_hook.ps1` writes, and auto-expires ones whose recorded pid is no longer a live
   `claude.exe` process (see "Known limitations" above).
+- `src/claude_hook_install.*` -- installing a PowerShell hook script into every configured Claude
+  profile's `settings.json`, and taking it back out: preserving hooks the user added, replacing stale
+  entries from a relocated install, refusing to touch a file whose JSON it can't find, and removing hooks
+  from an account dropped from `config.ini`. Shared by `claude_provider.*` and `back_seat.*`, each of
+  which supplies its own script, manifest and event list.
+- `src/back_seat.*` -- back-seat (`back_seat_enabled`): installs its hooks via `claude_hook_install.*`,
+  runs the Telegram bridge as a supervised child in a job object so it starts with the app, is relaunched
+  if it dies and never outlives it, and reports a state for the hub's dot, read from the bridge's
+  heartbeat file rather than over HTTP. See [back-seat/README.md](back-seat/README.md).
 - `src/vscode_profiles.*` -- reads VS Code's own profile records (`storage.json`:
   `userDataProfiles`, `profileAssociations`) to tell which VS Code profile a folder was last
   opened with, and whether a configured `_vscode_profile` name exists (see "One assistant per
