@@ -14,6 +14,8 @@ const prompts = require('../src/prompts');
 const { readNewAssistantText } = require('../src/transcript');
 const { esc, splitForTelegram, MAX_MESSAGE_CHARS } = require('../src/telegram');
 const { State } = require('../src/state');
+const { readablePrompt } = require('../src/format');
+
 
 let passed = 0;
 function test(name, fn) {
@@ -213,6 +215,21 @@ test('a couriered message is not mirrored back as a prompt', () => {
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('a peer message mirrors as readable text, not raw markup', () => {
+  // A turn started by another session gets a prompt that is a whole
+  // <cross-session-message> block; mirroring it verbatim fills the topic with
+  // socket paths and attributes around the few words that matter.
+  const raw =
+    '<cross-session-message from="uds:\\\\.\\pipe\\LOCAL\\cc-msg-453e" from-name="temp-41" ' +
+    'from-mode="prompting">\nDoes it work now\n</cross-session-message>';
+  assert.strictEqual(readablePrompt(raw), 'Message from temp-41: Does it work now');
+  assert.strictEqual(readablePrompt('run the tests please'), 'run the tests please');
+  assert.strictEqual(
+    readablePrompt('<cross-session-message from="x">\nhi\n</cross-session-message>'),
+    'Message from another session: hi'
+  );
 });
 
 test('a failed delivery puts the message back at the front of the queue', () => {

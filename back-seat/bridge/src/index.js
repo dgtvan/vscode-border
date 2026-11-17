@@ -7,6 +7,7 @@ const { Telegram, esc } = require('./telegram');
 const { State } = require('./state');
 const { readNewAssistantText } = require('./transcript');
 const { deliverByCourier } = require('./courier');
+const { readablePrompt } = require('./format');
 const {
   VERDICT_PREFIX,
   ANSWER_PREFIX,
@@ -127,7 +128,7 @@ async function onUserPrompt(payload) {
     return;
   }
   try {
-    await sendPlainToSession(session, prompt, { prefix: '<b>›</b> ' });
+    await sendPlainToSession(session, readablePrompt(prompt), { prefix: '<b>›</b> ' });
     log('mirrored a prompt for ' + session.id.slice(0, 8) + ' (' + prompt.length + ' chars)');
   } catch (err) {
     log('prompt: could not mirror for ' + session.id.slice(0, 8) + ' (' + err.message + ')');
