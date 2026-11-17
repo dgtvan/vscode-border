@@ -55,6 +55,7 @@
 #include "focus_trace.h"
 #include "label_alias.h"
 #include "logger.h"
+#include "note_template_editor.h"
 #include "overlay.h"
 #include "tracking.h"
 #include "tray_icon.h"
@@ -84,6 +85,7 @@ static const UINT ID_TRAY_TOGGLE_HIDDEN = 5;
 static const UINT ID_TRAY_CLOSE_ALL = 6;
 static const UINT ID_TRAY_CAPTURE_SNAPSHOT = 7;
 static const UINT ID_TRAY_RESTART_ALL = 8;
+static const UINT ID_TRAY_NOTE_TEMPLATES = 9;
 static const UINT_PTR TIMER_RESCAN = 1;
 // TIMER id 2 is kForegroundPollTimerId (tracking.cpp), started/stopped there.
 static const UINT_PTR TIMER_CAPTURE_SNAPSHOT = 3;
@@ -175,6 +177,7 @@ static void ShowTrayMenu(HWND hwnd) {
     AppendMenuW(menu, MF_STRING, ID_TRAY_RELOAD, L"Reload Config");
     AppendMenuW(menu, MF_STRING, ID_TRAY_OPEN_CONFIG, L"Open Config");
     AppendMenuW(menu, MF_STRING, ID_TRAY_OPEN_LOG_FOLDER, L"Open Log Folder");
+    AppendMenuW(menu, MF_STRING, ID_TRAY_NOTE_TEMPLATES, L"Note Templates...");
     AppendMenuW(menu, MF_STRING, ID_TRAY_CAPTURE_SNAPSHOT, L"Capture Diagnostic Snapshot");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, ID_TRAY_EXIT, L"Exit");
@@ -278,6 +281,7 @@ static void CaptureSnapshotAndNotify() {
 }
 
 static void CleanupAndQuit(HWND hwnd) {
+    CloseNoteTemplateEditor();
     StopCodexUsageMonitor();
     StopClaudeUsageMonitor();
     CleanupAllTracked();
@@ -321,6 +325,8 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                 ReloadConfig();
             } else if (LOWORD(wParam) == ID_TRAY_OPEN_CONFIG) {
                 OpenConfigInDefaultEditor();
+            } else if (LOWORD(wParam) == ID_TRAY_NOTE_TEMPLATES) {
+                ShowNoteTemplateEditor(g_hInstance, hwnd);
             } else if (LOWORD(wParam) == ID_TRAY_OPEN_LOG_FOLDER) {
                 OpenLogFolderInExplorer();
             } else if (LOWORD(wParam) == ID_TRAY_TOGGLE_HIDDEN) {
@@ -462,6 +468,10 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR, int) {
 
     MSG msg;
     while (GetMessageW(&msg, nullptr, 0, 0)) {
+        // The note template editor is a plain window, not a dialog, so its
+        // Tab/arrow/Enter/Escape handling only works if its messages go
+        // through the dialog manager first (see note_template_editor.h).
+        if (NoteTemplateEditorHandlesMessage(&msg)) continue;
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }

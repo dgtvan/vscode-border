@@ -1,6 +1,7 @@
 #include "codex_usage.h"
 #include "assistant_profile.h"
 #include "label_alias.h"
+#include "note_template.h"
 #include "project_note.h"
 #include "profile_config.h"
 #include "usage_rings.h"
@@ -756,6 +757,60 @@ void ProjectNoteTests() {
     size = LoadNotePopoverSize();
     Check(size.width == 640 && size.height == 420, "an unusably small popover size is ignored");
 }
+// Note templates (see note_template.h). Same throwaway directory as
+// ProjectNoteTests, so note_templates.ini here is the test's own file.
+void NoteTemplateTests() {
+    Check(LoadNoteTemplates().empty(), "no templates are stored to begin with");
+    Check(NoteTemplateBody(L"anything").empty(), "an unknown template has no body");
+
+    std::vector<NoteTemplate> templates;
+    templates.push_back({L"Handover", L"## Where I got to\n\n- \n\n## Next\n"});
+    templates.push_back({L"Bug", L"Steps:\n1. \nExpected:\nActual:\n"});
+    Check(SaveNoteTemplates(templates), "templates save");
+
+    std::vector<NoteTemplate> back = LoadNoteTemplates();
+    Check(back.size() == 2, "both templates come back");
+    // File order, not sorted: a template added later stays at the end.
+    Check(back.size() == 2 && back[0].name == L"Handover" && back[1].name == L"Bug",
+          "templates keep the order they were saved in");
+    Check(back.size() == 2 && back[0].body == templates[0].body,
+          "a multiline template body round-trips through note_templates.ini");
+    Check(NoteTemplateBody(L"Bug") == templates[1].body, "a template body is found by name");
+    Check(NoteTemplateBody(L"bUg") == templates[1].body, "a template name matches case-insensitively");
+
+    // An entry with nothing usable in it must not become a stored template
+    // the picker would show as a blank line.
+    std::vector<NoteTemplate> messy = back;
+    messy.push_back({L"   ", L"body with no name"});
+    messy.push_back({L"Name with no body", L""});
+    messy.push_back({L"  Padded  ", L"kept"});
+    Check(SaveNoteTemplates(messy), "a set with unusable entries still saves");
+    back = LoadNoteTemplates();
+    Check(back.size() == 3, "nameless and bodyless entries are dropped");
+    Check(NoteTemplateBody(L"Padded") == L"kept", "a template name is stored trimmed");
+
+    // The editor allows a rename onto an existing name; the store has to end
+    // up with one template under that name, not two the picker can't tell
+    // apart.
+    std::vector<NoteTemplate> clashing = back;
+    clashing.push_back({L"HANDOVER", L"the later one wins"});
+    Check(SaveNoteTemplates(clashing), "a set with a duplicate name saves");
+    back = LoadNoteTemplates();
+    int handovers = 0;
+    for (const NoteTemplate& t : back) {
+        if (_wcsicmp(t.name.c_str(), L"Handover") == 0) handovers++;
+    }
+    Check(handovers == 1, "a duplicate name leaves exactly one template");
+    Check(NoteTemplateBody(L"Handover") == L"the later one wins", "the later duplicate replaces the earlier");
+    Check(back.size() == 3 && _wcsicmp(back[0].name.c_str(), L"Handover") == 0,
+          "a replaced duplicate keeps the original's position rather than moving to the end");
+    // The replacement's own spelling wins: retyping a name in a different
+    // case is a rename, not a collision to be ignored.
+    Check(back.size() == 3 && back[0].name == L"HANDOVER", "a replaced duplicate takes the new name's casing");
+
+    Check(SaveNoteTemplates({}), "clearing every template saves");
+    Check(LoadNoteTemplates().empty(), "an empty set reads back empty");
+}
 } // namespace
 
 int wmain(int argc, wchar_t** argv) {
@@ -775,6 +830,7 @@ int wmain(int argc, wchar_t** argv) {
     VSCodeProfileTests();
     ExternalEvidenceTests();
     ProjectNoteTests();
+    NoteTemplateTests();
     auto icon = RenderProfileIcon(L"Example", L"", kProfileIconSize);
     Check(icon.size() == kProfileIconSize * kProfileIconSize &&
           std::any_of(icon.begin(), icon.end(), [](UINT32 pixel) { return pixel != 0; }), "shared profile badge rendering");

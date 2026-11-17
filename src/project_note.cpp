@@ -49,24 +49,16 @@ std::map<std::wstring, std::wstring> LoadAll() {
     return result;
 }
 
-// Writes the whole file to "notes.ini.tmp" and renames it over notes.ini.
-// A plain in-place rewrite truncates first, so a failure (or the app being
-// killed) part-way through would take every other note with it; the rename
-// either lands whole or leaves the previous file untouched.
+// Atomically, so a failure part-way through can't take every other note
+// with it -- a plain rewrite truncates first (see WriteFileBytesAtomic).
 bool SaveAll(const std::map<std::wstring, std::wstring>& all) {
     std::string out;
     for (const auto& entry : all) {
         out += EscapeTextLine(entry.first) + "=" + EscapeTextLine(entry.second) + "\n";
     }
-    std::wstring path = GetNoteFilePath();
-    std::wstring temp = path + L".tmp";
-    if (!WriteFileBytes(temp, out)) return false;
-    if (!MoveFileExW(temp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-        LogWarn(L"notes: couldn't replace %ls, lastError=%lu", path.c_str(), GetLastError());
-        DeleteFileW(temp.c_str());
-        return false;
-    }
-    return true;
+    if (WriteFileBytesAtomic(GetNoteFilePath(), out)) return true;
+    LogWarn(L"notes: couldn't write %ls", GetNoteFilePath().c_str());
+    return false;
 }
 
 std::wstring Trim(const std::wstring& s) {

@@ -9,6 +9,7 @@
 #include "layered_rendering.h"
 #include "logger.h"
 #include "monitor_scenario.h"
+#include "note_template.h"
 #include "project_note.h"
 #include "taskbar_backdrop.h"
 #include "vscode_cli.h"
@@ -81,14 +82,31 @@ static const COLORREF kHudTooltipBackColor = RGB(43, 43, 43), kHudTooltipBorderC
 // long enough not to rewrite notes.ini on every character.
 static const wchar_t* kProjectNoteClassName = L"VSCodeBorderProjectNoteWndClass";
 static const int kNoteDefaultWidth = 460, kNoteDefaultHeight = 300;
-static const int kNotePad = 10, kNoteButtonWidth = 86, kNoteButtonHeight = 26;
-static const int kNoteMinWidth = 240, kNoteMinHeight = 160;
-static const int kNoteCloseButtonId = 1;
+static const int kNotePad = 10, kNoteGap = 6, kNoteButtonWidth = 86, kNoteButtonHeight = 26;
+// Wide enough for the bottom row to lay out without the buttons running
+// into each other: Template and Undo from the left, Close from the right,
+// with the padding and gap between them.
+static const int kNoteMinWidth = 2 * kNotePad + 3 * kNoteButtonWidth + 3 * kNoteGap;
+static const int kNoteMinHeight = 160;
+static const int kNoteCloseButtonId = 1, kNoteTemplateButtonId = 2, kNoteUndoButtonId = 3;
 static const UINT_PTR kNoteSaveTimerId = 1;
 // Rich Edit reports its own text length and character ranges in characters;
 // a note has no useful length limit, but EM_EXLIMITTEXT needs a number.
 static const LONG kNoteTextLimit = 16 * 1024 * 1024;
-static const UINT kNoteSaveDelayMs = 300;
+// Edits are collected in memory as they happen and written to disk in one
+// go once typing has been idle this long; an idle note writes nothing at
+// all, since the timer only runs while there is something unsaved. Longer
+// than it takes to type a word, so a burst of typing is one write rather
+// than dozens -- the cost is that an unexpected death can lose up to this
+// much, which the save on deactivate and the save on close otherwise cover.
+static const UINT kNoteSaveDelayMs = 5000;
+// How much of the note's own editing history the popover keeps, and how
+// close together two edits have to be to count as one step back. Typing
+// raises EN_CHANGE per keystroke, so without coalescing every Undo would
+// give back a single character; a deliberate replacement (a template, an
+// undo) is always its own step whatever the timing.
+static const size_t kNoteUndoDepth = 200;
+static const ULONGLONG kNoteUndoCoalesceMs = 700;
 
 static HFONT CreateHudFont(int fontSize, int weight) {
     return CreateFontW(-fontSize, 0, 0, 0, weight, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_TT_PRECIS,
@@ -182,6 +200,15 @@ struct ProjectListHudState {
     std::wstring noteKey;       // alias key whose note the popover is editing (see project_note.h)
     std::wstring noteSavedText; // what was last written for noteKey, so autosave skips no-op writes and
                                  // a failed write stays visibly unsaved until it succeeds
+    std::wstring noteText;      // the box's text as of the last change seen, i.e. what the next edit replaces
+    // Earlier versions of this note, oldest first, held only while the
+    // popover is open -- what the Undo button steps back through. Entry 0 is
+    // always the note as it was when the popover opened, so however much is
+    // typed afterwards there is still a way back to it (see RecordNoteRevision).
+    std::vector<std::wstring> noteHistory;
+    ULONGLONG noteRevisionTick = 0;  // when the newest entry was recorded, for coalescing
+    bool noteSuppressChange = false; // set while the text is being replaced in code, so the EN_CHANGE
+                                      // that follows isn't recorded as the user's own edit
     int noteWidth = 0, noteHeight = 0; // size the user last left the popover at -- also persisted, see
                                         // SaveNotePopoverSize, so it survives a restart
     bool contextMenuOpen = false; // true for the duration of TrackPopupMenu's modal loop -- see
@@ -1143,6 +1170,37 @@ static std::wstring LinkTextInRange(HWND edit, CHARRANGE range) {
     return std::wstring(buf.data());
 }
 
+// Greys the Undo button out when there is nothing to step back to.
+static void SyncNoteUndoButton(ProjectListHudState* state) {
+    if (!state || !state->noteWindow) return;
+    HWND undo = GetDlgItem(state->noteWindow, kNoteUndoButtonId);
+    if (undo) EnableWindow(undo, state->noteHistory.empty() ? FALSE : TRUE);
+}
+
+// Remembers `previous` as a version the user can get back to. Consecutive
+// keystrokes fold into the entry already at the top rather than each adding
+// one, so Undo steps back by a burst of typing instead of by a character;
+// `force` (a template fill, an undo) always starts a new entry, since those
+// are single deliberate acts that must be reversible on their own.
+//
+// When the history is full the *second* oldest entry goes, never the first:
+// entry 0 is the note as it was when the popover opened, which is the one
+// version worth keeping however long the session runs.
+static void RecordNoteRevision(ProjectListHudState* state, const std::wstring& previous, bool force) {
+    if (!state) return;
+    ULONGLONG now = GetTickCount64();
+    bool coalesce = !force && !state->noteHistory.empty() &&
+                    now - state->noteRevisionTick < kNoteUndoCoalesceMs;
+    state->noteRevisionTick = now;
+    if (coalesce) return;
+    if (!state->noteHistory.empty() && state->noteHistory.back() == previous) return;
+    state->noteHistory.push_back(previous);
+    if (state->noteHistory.size() > kNoteUndoDepth) {
+        state->noteHistory.erase(state->noteHistory.begin() + 1);
+    }
+    SyncNoteUndoButton(state);
+}
+
 // Writes the note popover's current text for its project, unless nothing has
 // changed since the last write. Called on the autosave timer, whenever the
 // popover is deactivated, and when it closes. A failed write deliberately
@@ -1166,6 +1224,7 @@ static void SaveNoteNow(ProjectListHudState* state) {
         return;
     }
     state->noteSavedText = text;
+    state->noteText = text;
 }
 
 // Records the popover's current size as the one to reopen at, in memory and
@@ -1188,11 +1247,142 @@ static void LayoutNoteWindow(HWND note, ProjectListHudState* state) {
         MoveWindow(state->noteEdit, kNotePad, kNotePad, std::max(0, (int)rc.right - 2 * kNotePad),
                    std::max(0, buttonTop - 2 * kNotePad), TRUE);
     }
-    HWND button = GetDlgItem(note, kNoteCloseButtonId);
-    if (button) {
-        MoveWindow(button, (int)rc.right - kNotePad - kNoteButtonWidth, buttonTop, kNoteButtonWidth,
-                   kNoteButtonHeight, TRUE);
+    HWND close = GetDlgItem(note, kNoteCloseButtonId);
+    if (close) {
+        MoveWindow(close, (int)rc.right - kNotePad - kNoteButtonWidth, buttonTop, kNoteButtonWidth, kNoteButtonHeight,
+                   TRUE);
     }
+    // Opposite end from Close: it fills the note rather than dismissing it,
+    // and sitting next to Close is how it would get clicked by accident.
+    HWND templateButton = GetDlgItem(note, kNoteTemplateButtonId);
+    if (templateButton) {
+        MoveWindow(templateButton, kNotePad, buttonTop, kNoteButtonWidth, kNoteButtonHeight, TRUE);
+    }
+    HWND undo = GetDlgItem(note, kNoteUndoButtonId);
+    if (undo) {
+        MoveWindow(undo, kNotePad + kNoteButtonWidth + kNoteGap, buttonTop, kNoteButtonWidth, kNoteButtonHeight,
+                   TRUE);
+    }
+}
+
+// Replaces the note's whole text with `body`, through the control, so the
+// usual EN_CHANGE -> autosave path records it like anything else typed --
+// and then saves at once rather than waiting out the idle delay, since a
+// template is a deliberate action worth having on disk immediately.
+// Puts `text` into the box in place of whatever is there, recording what it
+// replaced so Undo can bring it back, and saves at once rather than waiting
+// out the idle delay -- a replacement is one deliberate act, not typing.
+// noteSuppressChange keeps the EN_CHANGE this causes from being recorded a
+// second time as an edit of the user's own.
+static void ReplaceNoteText(ProjectListHudState* state, const std::wstring& text) {
+    if (!state || !state->noteEdit) return;
+    RecordNoteRevision(state, state->noteText, true);
+    state->noteSuppressChange = true;
+    SetWindowTextW(state->noteEdit, LfToCrLf(text).c_str());
+    state->noteSuppressChange = false;
+    std::wstring now;
+    if (NoteTextOf(state->noteEdit, state->noteRich, now)) {
+        state->noteText = now;
+        SendMessageW(state->noteEdit, EM_SETSEL, (WPARAM)now.size(), (LPARAM)now.size());
+        SendMessageW(state->noteEdit, EM_SCROLLCARET, 0, 0);
+    }
+    SaveNoteNow(state);
+    SetFocus(state->noteEdit);
+}
+
+// The "Undo" button: back to the newest version in the history, which is
+// then dropped, so pressing it repeatedly walks back through the session's
+// edits to the note as it was when the popover opened. Deliberately not
+// wired to the text box's own undo (Ctrl+Z still does that): this steps
+// through whole versions, including the one a template replaced, which the
+// control's own undo does not cover once the text has been set in code.
+static void UndoNote(ProjectListHudState* state) {
+    if (!state || state->noteHistory.empty()) return;
+    std::wstring previous = state->noteHistory.back();
+    state->noteHistory.pop_back();
+    // Record nothing for the undo itself -- its own revision would just be
+    // the state being undone, and Undo would then never get any further back.
+    state->noteSuppressChange = true;
+    SetWindowTextW(state->noteEdit, LfToCrLf(previous).c_str());
+    state->noteSuppressChange = false;
+    std::wstring now;
+    if (NoteTextOf(state->noteEdit, state->noteRich, now)) {
+        state->noteText = now;
+        SendMessageW(state->noteEdit, EM_SETSEL, (WPARAM)now.size(), (LPARAM)now.size());
+        SendMessageW(state->noteEdit, EM_SCROLLCARET, 0, 0);
+    }
+    SaveNoteNow(state);
+    SyncNoteUndoButton(state);
+    SetFocus(state->noteEdit);
+    Log(L"hud note: undo for [%ls], %zu earlier version(s) left", state->noteKey.c_str(), state->noteHistory.size());
+}
+
+static void FillNoteFromTemplate(ProjectListHudState* state, const std::wstring& name, const std::wstring& body) {
+    if (!state || !state->noteEdit) return;
+    ReplaceNoteText(state, body);
+    Log(L"hud note: filled [%ls] from template [%ls]", state->noteKey.c_str(), name.c_str());
+}
+
+// The "Template" button: lists the stored templates (see note_template.h)
+// and puts the chosen one into the note. A template replaces the note
+// wholesale rather than being inserted at the caret -- that is what "fill
+// the template to the note" asks for -- so a note that already has something
+// in it asks first, naming what would be lost. An empty note takes the
+// template straight away, since there is nothing to lose.
+//
+// The list always comes up as a menu, even for a single template, so what is
+// about to be dropped in is named before it happens rather than after.
+static void ShowNoteTemplateMenu(HWND note, ProjectListHudState* state) {
+    if (!state || !state->noteEdit) return;
+    std::vector<NoteTemplate> templates = LoadNoteTemplates();
+    if (templates.empty()) {
+        MessageBoxW(note,
+                    L"No note templates are saved yet.\r\n\r\nAdd one from the tray icon's menu: "
+                    L"\"Note Templates...\".",
+                    L"Note Templates", MB_OK | MB_ICONINFORMATION);
+        return;
+    }
+
+    HMENU menu = CreatePopupMenu();
+    for (size_t i = 0; i < templates.size(); i++) {
+        AppendMenuW(menu, MF_STRING, i + 1, templates[i].name.c_str());
+    }
+    RECT button;
+    GetWindowRect(GetDlgItem(note, kNoteTemplateButtonId), &button);
+    // The popover is already foreground here (its button was just clicked),
+    // but a menu whose owner isn't will not dismiss on an outside click --
+    // same reason the hub's own menus do this.
+    RequestForeground(note, FocusTargetKind::OwnUi, L"note-template-menu");
+    // Opens upward from the button's top edge (TPM_BOTTOMALIGN), not down
+    // from its top-left corner: anchored at the corner, a menu of one short
+    // template lands exactly on top of the button and reads as the button
+    // having relabelled itself rather than as a menu. Upward also suits
+    // where this button is -- the bottom of a popover that itself sits just
+    // above the taskbar, so there's no room below it.
+    int cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_LEFTALIGN | TPM_BOTTOMALIGN, button.left, button.top - 2, 0,
+                             note, nullptr);
+    DestroyMenu(menu);
+    if (cmd <= 0 || (size_t)cmd > templates.size()) return;
+    const NoteTemplate& picked = templates[cmd - 1];
+
+    std::wstring current;
+    bool read = NoteTextOf(state->noteEdit, state->noteRich, current);
+    if (!read) {
+        // The box couldn't be read, so there is no telling what would be
+        // overwritten -- see NoteTextOf.
+        LogWarn(L"hud note: couldn't read the note box, not filling it from template [%ls]", picked.name.c_str());
+        return;
+    }
+    if (!TrimWhitespace(current).empty()) {
+        std::wstring prompt = L"Replace this note with the template \"" + picked.name +
+                              L"\"?\r\n\r\nThe note's current text is overwritten and not kept anywhere.";
+        if (MessageBoxW(note, prompt.c_str(), L"Replace note with template",
+                        MB_OKCANCEL | MB_ICONWARNING | MB_DEFBUTTON2) != IDOK) {
+            Log(L"hud note: template [%ls] declined, note left as it was", picked.name.c_str());
+            return;
+        }
+    }
+    FillNoteFromTemplate(state, picked.name, picked.body);
 }
 
 // Same WNDPROC swap as AliasEditSubclassProc, for the note's text box: the
@@ -1217,13 +1407,27 @@ static LRESULT CALLBACK ProjectNoteWndProc(HWND hwnd, UINT msg, WPARAM wParam, L
         case WM_COMMAND:
             if (!state) break;
             if (HIWORD(wParam) == EN_CHANGE && (HWND)lParam == state->noteEdit) {
-                // Restarted on every keystroke, so the write lands once the
-                // user pauses rather than once per character.
+                if (state->noteSuppressChange) return 0; // the text was replaced in code, not typed
+                std::wstring now;
+                if (NoteTextOf(state->noteEdit, state->noteRich, now) && now != state->noteText) {
+                    RecordNoteRevision(state, state->noteText, false);
+                    state->noteText = now;
+                }
+                // Restarted on every keystroke, so the write lands once
+                // typing has paused rather than once per character.
                 SetTimer(hwnd, kNoteSaveTimerId, kNoteSaveDelayMs, nullptr);
                 return 0;
             }
             if (LOWORD(wParam) == kNoteCloseButtonId) {
                 PostMessageW(hwnd, WM_CLOSE, 0, 0);
+                return 0;
+            }
+            if (LOWORD(wParam) == kNoteTemplateButtonId) {
+                ShowNoteTemplateMenu(hwnd, state);
+                return 0;
+            }
+            if (LOWORD(wParam) == kNoteUndoButtonId) {
+                UndoNote(state);
                 return 0;
             }
             break;
@@ -1303,6 +1507,8 @@ static LRESULT CALLBACK ProjectNoteWndProc(HWND hwnd, UINT msg, WPARAM wParam, L
                 state->noteWindow = nullptr;
                 state->noteEdit = nullptr;
                 state->noteRich = false;
+                state->noteHistory.clear();
+                state->noteText.clear();
                 state->noteKey.clear();
                 state->noteSavedText.clear();
                 if (state->noteFont) {
@@ -1433,15 +1639,27 @@ static void ShowNoteEditor(HWND hud, ProjectListHudState* state, int index) {
     }
     HWND button = CreateWindowExW(0, L"BUTTON", L"Close", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON, 0, 0, 0,
                                   0, note, (HMENU)(UINT_PTR)kNoteCloseButtonId, hInstance, nullptr);
+    HWND templateButton =
+        CreateWindowExW(0, L"BUTTON", L"Template", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON, 0, 0, 0, 0,
+                        note, (HMENU)(UINT_PTR)kNoteTemplateButtonId, hInstance, nullptr);
+    HWND undoButton = CreateWindowExW(0, L"BUTTON", L"Undo",
+                                      WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_DISABLED | BS_PUSHBUTTON, 0, 0, 0, 0,
+                                      note, (HMENU)(UINT_PTR)kNoteUndoButtonId, hInstance, nullptr);
 
     state->noteWindow = note;
     state->noteEdit = edit;
     state->noteRich = rich;
     state->noteKey = entry.aliasKey;
     state->noteSavedText = existing;
+    state->noteText = existing;
+    state->noteHistory.clear(); // history is per-open: what Undo offers is this session's own edits
+    state->noteRevisionTick = 0;
+    state->noteSuppressChange = false;
     state->noteFont = CreateHudFont(std::max(14, state->fontSize + 1), FW_NORMAL);
     SendMessageW(edit, WM_SETFONT, (WPARAM)state->noteFont, TRUE);
     if (button) SendMessageW(button, WM_SETFONT, (WPARAM)state->noteFont, TRUE);
+    if (templateButton) SendMessageW(templateButton, WM_SETFONT, (WPARAM)state->noteFont, TRUE);
+    if (undoButton) SendMessageW(undoButton, WM_SETFONT, (WPARAM)state->noteFont, TRUE);
     if (rich) {
         // Order matters: raise the length cap and turn detection on before
         // the text goes in, so a long note isn't clipped and its URLs are
@@ -1476,7 +1694,7 @@ static void ShowNoteEditor(HWND hud, ProjectListHudState* state, int index) {
 }
 
 static void ShowItemContextMenu(HWND hud, ProjectListHudState* state, int index, POINT screenPt) {
-    // Groups top to bottom: reopen, AI CLI, directory, window, alias, favourites, close. No path means VS
+    // Groups top to bottom: note, reopen, AI CLI, directory, window, alias, favourites, close. No path means VS
     // Code hasn't recorded this window's folder in its own workspaceStorage
     // (e.g. a multi-root workspace) -- nothing to copy/open in Explorer or
     // for a favourite to reopen later, so the directory and favourites
@@ -1505,6 +1723,13 @@ static void ShowItemContextMenu(HWND hud, ProjectListHudState* state, int index,
 
     HMENU menu = CreatePopupMenu();
     UINT itemFlags = MF_STRING | (loading ? MF_GRAYED : 0);
+    // Free-text note kept against this project (see ShowNoteEditor), first
+    // in the menu: it's the one item here that's reached often and for its
+    // own sake, rather than to do something to the window. Disabled while
+    // loading for the same reason as the alias items -- it's keyed by
+    // rawLabel, which may still change.
+    AppendMenuW(menu, itemFlags, 9, L"Note");
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     // Reopen As ids: kReopenAsBase + the configured profile's index.
     // Open in AI CLI ids: kOpenCliBase + the CLI-capable profile's index.
     const UINT kReopenAsBase = 0x100, kOpenCliBase = 0x200;
@@ -1541,11 +1766,6 @@ static void ShowItemContextMenu(HWND hud, ProjectListHudState* state, int index,
     }
     // Enabled while loading, like Close Window: it needs only the window.
     AppendMenuW(menu, MF_STRING, 8, L"Fit to Screen");
-    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-    // Free-text note kept against this project (see ShowNoteEditor).
-    // Disabled while loading for the same reason as the alias items: it's
-    // keyed by rawLabel, which may still change.
-    AppendMenuW(menu, itemFlags, 9, L"Note...");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, itemFlags, 1, L"Set Alias...");
     if (hasAlias || loading) AppendMenuW(menu, itemFlags, 2, L"Clear Alias");
