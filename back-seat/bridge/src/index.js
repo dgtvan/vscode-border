@@ -169,10 +169,19 @@ async function onStop(payload) {
     if (read.text) {
       // maxReplyChars caps how much of a turn is worth forwarding at all; what
       // does get forwarded is split across messages, not truncated to one.
+      //
+      // When it does bite, say so plainly and say how much was dropped. A bare
+      // "[...]" is indistinguishable from Telegram having cut the message off,
+      // which is a different problem with a different fix.
+      const dropped = read.text.length - cfg.maxReplyChars;
       const clipped =
-        read.text.length > cfg.maxReplyChars
-          ? read.text.slice(0, cfg.maxReplyChars) + '\n[...]'
+        dropped > 0
+          ? read.text.slice(0, cfg.maxReplyChars) +
+            '\n\n[' + dropped + ' more characters not sent -- raise maxReplyChars to see them]'
           : read.text;
+      if (dropped > 0) {
+        log('reply for ' + session.id.slice(0, 8) + ' clipped at maxReplyChars (' + dropped + ' dropped)');
+      }
       try {
         await sendPlainToSession(session, clipped);
       } catch (err) {

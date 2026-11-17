@@ -9,5 +9,5 @@
   "permissionTimeoutMs": 540000,
   "permissionTimeoutFallback": "no-decision",
   "sendAssistantReplies": true,
-  "maxReplyChars": 3500
+  "maxReplyChars": 20000
 }
