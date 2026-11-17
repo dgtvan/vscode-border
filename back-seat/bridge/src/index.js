@@ -118,6 +118,14 @@ async function onUserPrompt(payload) {
   state.setBusy(payload.session_id, true);
   const prompt = (payload.prompt || '').trim();
   if (!prompt) return;
+  // Don't mirror back what we just delivered. A couriered message arrives as a
+  // peer message, which starts a turn and fires this hook, so the text the user
+  // sent from Telegram would return to the same topic wrapped in Claude Code's
+  // peer-message boilerplate.
+  if (state.isCourieredEcho(payload.session_id, prompt)) {
+    log('not mirroring a prompt for ' + session.id.slice(0, 8) + ': it is our own couriered message');
+    return;
+  }
   try {
     await sendPlainToSession(session, prompt, { prefix: '<b>›</b> ' });
     log('mirrored a prompt for ' + session.id.slice(0, 8) + ' (' + prompt.length + ' chars)');

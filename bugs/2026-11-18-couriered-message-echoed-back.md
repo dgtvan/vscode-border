@@ -1,7 +1,7 @@
 # A message sent from Telegram came back into its own topic as a mirrored prompt
 
 - **Fixed:** 2026-11-18
-- **Commit(s):** c94e048
+- **Commit(s):** dca3549, plus a completing commit (see History)
 - **Area:** back-seat (Telegram bridge)
 
 ## Symptom
@@ -53,9 +53,11 @@ peer message, keeps a genuine message from another session visible in Telegram -
 - Four automated checks in `back-seat/bridge/test/check.js` cover a real wrapped delivery being
   recognised, a genuine prompt not being, another session's prompt not being, and the window expiring
   (21 checks pass).
-- The bridge was redeployed and the app restarted it by itself (pid 26920 -> 12764).
-- **Not** verified live end to end: no message has been sent from Telegram since the fix was deployed, so
-  the absence of the echo in Telegram has not been observed.
+- The guard was checked against the *actual* prompt text captured from a delivery
+  (`Another Claude session sent a message:` ... 755 characters), not only against a hand-written
+  approximation of it.
+- The bridge was redeployed and the app restarted it by itself.
+- **Not** verified live end to end: the absence of the echo in Telegram has not been observed.
 
 ## Detection added
 
@@ -65,4 +67,12 @@ which is what made the echo hard to attribute.
 
 ## History
 
-- 2026-11-18: first fix (c94e048).
+- 2026-11-18: first fix (dca3549) -- but only half of it reached the file. The guard in `onUserPrompt`
+  was never written: the scripted edit that was meant to add it and the courier-side `noteCouriered`
+  together failed partway, leaving the recording half in place and the checking half absent. The tests
+  passed because they exercise `state.js` directly, where both halves live, and `index.js` is the file
+  that decides whether to call them. The echo was still observed afterwards, 173 characters mirrored for
+  a 16-character message.
+- 2026-11-18: completed by adding the missing guard to `onUserPrompt`. Lesson recorded in the notes: a
+  scripted multi-part edit that fails partway leaves a believable half-change, and "the tests pass" does
+  not mean the wiring is present.
