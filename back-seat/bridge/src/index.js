@@ -85,6 +85,7 @@ async function onSessionStart(payload) {
     source: payload.source,
   });
   state.markLive(payload.session_id);
+  state.setBusy(payload.session_id, false);
   const threadId = await ensureTopic(session);
   await tg.send(cfg.chatId, '<b>Session open</b>\n<code>' + esc(session.cwd || '?') + '</code>', {
     threadId,
@@ -114,10 +115,12 @@ async function onUserPrompt(payload) {
   const session = state.session(payload.session_id);
   if (!session || !cfg.sendAssistantReplies) return;
   state.markLive(payload.session_id);
+  state.setBusy(payload.session_id, true);
   const prompt = (payload.prompt || '').trim();
   if (!prompt) return;
   try {
     await sendPlainToSession(session, prompt, { prefix: '<b>›</b> ' });
+    log('mirrored a prompt for ' + session.id.slice(0, 8) + ' (' + prompt.length + ' chars)');
   } catch (err) {
     log('prompt: could not mirror for ' + session.id.slice(0, 8) + ' (' + err.message + ')');
   }
@@ -146,6 +149,7 @@ async function onStop(payload) {
   // An arriving hook event proves the session is alive, whatever bootstrap's
   // reconciliation concluded.
   state.markLive(payload.session_id);
+  state.setBusy(payload.session_id, false);
 
   if (cfg.sendAssistantReplies && payload.transcript_path) {
     const read = readNewAssistantText(payload.transcript_path, session.transcriptOffset || 0);
@@ -411,13 +415,20 @@ async function handleMessage(msg) {
   // Logged on the way in. Without this there was no trace of a message between
   // "queued" in Telegram and whatever happened to it later, which is exactly
   // the gap you need filled when one goes missing.
+  const busy = state.isBusy(session.id);
   const depth = state.enqueue(session.id, text);
-  log('queued for ' + session.id.slice(0, 8) + ' (' + depth + ' waiting): ' + text.slice(0, 80));
-  await tg.send(
-    cfg.chatId,
-    '<i>Queued' + (depth > 1 ? ' (' + depth + ' waiting)' : '') + '; delivered when this session finishes its turn.</i>',
-    { threadId: threadId }
+  log(
+    'queued for ' + session.id.slice(0, 8) + ' (' + depth + ' waiting, session ' +
+      (busy ? 'busy' : 'idle') + '): ' + text.slice(0, 80)
   );
+  // Say which way it is going. "Delivered when this session finishes its turn"
+  // is actively misleading for an idle session, which has no turn to finish --
+  // it reads as "soon" and means "never" until something else happens.
+  const waiting = depth > 1 ? ' (' + depth + ' waiting)' : '';
+  const note = busy
+    ? 'Queued' + waiting + '; delivered when this session finishes its turn.'
+    : 'Queued' + waiting + '; the session is idle, so waking it now.';
+  await tg.send(cfg.chatId, '<i>' + note + '</i>', { threadId: threadId });
 }
 
 /**
@@ -431,7 +442,12 @@ async function handleMessage(msg) {
 async function sweepStuckQueues() {
   if (!cfg.idleCourierAfterMs) return; // 0 turns the courier off
   for (const sessionId of state.sessionsWithQueue()) {
-    if (state.queuedForMs(sessionId) < cfg.idleCourierAfterMs) continue;
+    // A busy session is given the grace period to finish its turn and take the
+    // message through its own Stop hook, which costs nothing. An idle one has
+    // no turn to finish, so waiting only delays it -- that wait is what made
+    // inbound look broken when it was merely slow.
+    const waitFor = state.isBusy(sessionId) ? cfg.idleCourierAfterMs : 0;
+    if (state.queuedForMs(sessionId) < waitFor) continue;
     const session = state.session(sessionId);
     if (!session || session.ended) continue;
     if (state.couriersInFlight.has(sessionId)) continue;

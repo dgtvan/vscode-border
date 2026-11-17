@@ -91,6 +91,27 @@ class State {
     return s;
   }
 
+  /**
+   * Whether a session is in the middle of a turn, from the hook events as they
+   * arrive: a prompt starts one, a Stop ends one.
+   *
+   * It decides which way a queued message should be delivered. A busy session
+   * will reach a Stop on its own and take the message for free; an idle one
+   * never will, so there is nothing to wait for and the courier should go at
+   * once rather than after a grace period.
+   */
+  setBusy(sessionId, busy) {
+    const s = this.data.sessions[sessionId];
+    if (!s) return;
+    s.busy = !!busy;
+    this.save();
+  }
+
+  isBusy(sessionId) {
+    const s = this.data.sessions[sessionId];
+    return !!(s && s.busy);
+  }
+
   markLive(sessionId) {
     const s = this.data.sessions[sessionId];
     if (!s) return;
