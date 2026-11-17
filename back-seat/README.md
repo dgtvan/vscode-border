@@ -98,8 +98,26 @@ No dependencies to install. Node 20 or newer.
 Sessions that start while it runs appear as topics on their own. Send `/sessions` in the group to list
 what it knows about.
 
-To keep it running across reboots, register `node <repo>/back-seat/bridge/src/index.js` as a Task
-Scheduler task at logon. There is no installer for this yet.
+### Keep it running
+
+A bridge started from a terminal dies with that terminal, and then nothing reaches Telegram. To have it
+start at every logon:
+
+```powershell
+.\install-autostart.ps1          # and uninstall-autostart.ps1 to undo
+```
+
+This adds one value under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` pointing at
+`bridge-hidden.vbs`, which starts node with no console window — no admin rights, no scheduled task, no
+service, matching the app's own autostart in `docs/AUTOSTART.md`. To start it now without waiting for a
+logon:
+
+```powershell
+Start-Process wscript.exe -ArgumentList '"<repo>\back-seat\bridge-hidden.vbs"'
+```
+
+Starting a second bridge is harmless: Telegram's long-polling is exclusive per bot token, so the bridge
+treats a taken port as "one is already running", says so in the log and exits 0.
 
 ## Using it
 
@@ -205,7 +223,18 @@ Verified by hand on Claude Code 2.1.325, native Windows:
 - The hook client stays silent and exits 0 with no heartbeat, a stale heartbeat, and a dead port, and
   passes a decision through verbatim when the bridge returns one.
 - `/permission` falls back to no decision when Telegram is unreachable.
-- The bridge lists already-running sessions from vscode-border's status files at startup.
+- The bridge lists already-running sessions from vscode-border's status files at startup, and retires
+  sessions that ended while it was down so `/sessions` doesn't list sessions long gone.
+- A second bridge finds the port taken, logs it and exits 0.
 
-Not yet verified end to end against a real bot: topic creation, reopen and close, and a live tap of
-`Allow` / `Deny` / an option button. That needs a token in `config.json`.
+Verified against a real bot:
+
+- A session registering itself through its `SessionStart` hook and getting its own topic, with no help
+  beyond installing the hooks.
+- Tapping `Allow` returning
+  `{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow"}}}` —
+  which only a tap produces, since the timeout fallback returns `{}`.
+
+Not yet verified end to end: answering an `AskUserQuestion` from Telegram (a different return shape —
+`allow` plus `updatedInput`), closing and reopening a topic, and the inbound queue being delivered at a
+`Stop`.

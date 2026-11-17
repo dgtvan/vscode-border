@@ -92,6 +92,7 @@ async function onSessionEnd(payload) {
 async function onNotification(payload) {
   const session = state.session(payload.session_id);
   if (!session) return;
+  state.markLive(payload.session_id);
   const label = payload.notification_type || 'notification';
   await sendToSession(session, '<b>' + esc(label) + '</b>\n' + esc(payload.message || ''));
 }
@@ -108,6 +109,9 @@ async function onNotification(payload) {
 async function onStop(payload) {
   const session = state.session(payload.session_id);
   if (!session) return {};
+  // An arriving hook event proves the session is alive, whatever bootstrap's
+  // reconciliation concluded.
+  state.markLive(payload.session_id);
 
   if (cfg.sendAssistantReplies && payload.transcript_path) {
     const read = readNewAssistantText(payload.transcript_path, session.transcriptOffset || 0);
@@ -408,9 +412,26 @@ function bootstrapFromStatusDir() {
   } catch {
     return;
   }
+  // Sessions that ended while the bridge was down never sent a SessionEnd, so
+  // they would still look live and /sessions would list sessions long gone.
+  // The status hook deletes a session's file when it ends, so a live-looking
+  // session with no file is finished. A later hook event revives it.
+  const liveIds = new Set(entries.map((f) => path.basename(f, '.ini')));
+  let reconciled = 0;
+  for (const session of state.liveSessions()) {
+    if (!liveIds.has(session.id)) {
+      state.markEnded(session.id);
+      reconciled += 1;
+    }
+  }
+  if (reconciled) log('bootstrap: marked ' + reconciled + ' session(s) ended that finished while down');
+
   for (const file of entries) {
     const id = path.basename(file, '.ini');
-    if (state.session(id)) continue;
+    if (state.session(id)) {
+      state.markLive(id);
+      continue;
+    }
     const fields = {};
     const raw = fs.readFileSync(path.join(cfg.statusDir, file), 'utf8');
     for (const line of raw.split(/\r?\n/)) {
@@ -440,6 +461,18 @@ function shutdown() {
   } catch {}
   process.exit(0);
 }
+
+// Telegram's long-polling is exclusive per bot token, so a second bridge would
+// steal the first one's updates. The port is the guard: losing the bind means
+// one is already running, which is not an error worth a stack trace.
+server.on('error', function (err) {
+  if (err.code === 'EADDRINUSE') {
+    log('port ' + cfg.port + ' is already in use; another bridge is running. Nothing to do.');
+    process.exit(0);
+  }
+  log('could not listen on 127.0.0.1:' + cfg.port + ' (' + err.message + ')');
+  process.exit(1);
+});
 
 bootstrapFromStatusDir();
 server.listen(cfg.port, '127.0.0.1', function () {
