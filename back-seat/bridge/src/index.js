@@ -148,11 +148,25 @@ function onPermissionRequest(payload) {
     const pending = { id: id, payload: payload, settled: false };
     state.prompts.set(id, pending);
 
-    pending.finish = function finish(output, note) {
+    pending.finish = function finish(output, note, how) {
       if (pending.settled) return;
       pending.settled = true;
       clearTimeout(pending.timer);
       state.prompts.delete(id);
+      // What was decided, for whom, and how, is the one thing worth being able
+      // to reconstruct later: this is the record of a tool call being approved.
+      const decided =
+        (output && output.hookSpecificOutput && output.hookSpecificOutput.decision.behavior) ||
+        'no decision';
+      log(
+        'permission: ' +
+          (payload.tool_name || 'tool') +
+          ' in ' +
+          payload.session_id.slice(0, 8) +
+          ' -> ' +
+          decided +
+          (how ? ' (' + how + ')' : '')
+      );
       if (note) sendToSession(session, note).catch(function () {});
       resolve(output);
     };
@@ -161,12 +175,13 @@ function onPermissionRequest(payload) {
       if (cfg.permissionTimeoutFallback === 'deny') {
         pending.finish(
           denyOutput('No answer from Telegram before the deadline.'),
-          '<i>Timed out: denied.</i>'
+          '<i>Timed out: denied.</i>',
+          'timed out'
         );
       } else {
         // No decision: the editor's own dialog takes it from here, so nothing
         // is lost by not having answered in Telegram.
-        pending.finish({}, '<i>Timed out: no answer sent. Decide in the editor.</i>');
+        pending.finish({}, '<i>Timed out: no answer sent. Decide in the editor.</i>', 'timed out');
       }
     }, cfg.permissionTimeoutMs);
 
@@ -177,7 +192,7 @@ function onPermissionRequest(payload) {
       })
       .catch(function (err) {
         log('permission: could not reach Telegram (' + err.message + '); falling back to the editor');
-        pending.finish({});
+        pending.finish({}, undefined, 'telegram unreachable');
       });
   });
 }
@@ -280,10 +295,10 @@ async function handleCallback(cb) {
 
   if (parsed.kind === VERDICT_PREFIX) {
     if (parsed.verdict === 'allow') {
-      target.finish(allowOutput(), '<i>Allowed from Telegram.</i>');
+      target.finish(allowOutput(), '<i>Allowed from Telegram.</i>', 'tapped by ' + cb.from.id);
       await tg.answerCallback(cb.id, 'Allowed');
     } else {
-      target.finish(denyOutput('Denied from Telegram.'), '<i>Denied from Telegram.</i>');
+      target.finish(denyOutput('Denied from Telegram.'), '<i>Denied from Telegram.</i>', 'tapped by ' + cb.from.id);
       await tg.answerCallback(cb.id, 'Denied');
     }
     return;
@@ -295,7 +310,11 @@ async function handleCallback(cb) {
       await tg.answerCallback(cb.id, 'That option is gone.');
       return;
     }
-    target.finish(answered.output, '<i>Answered: ' + esc(answered.label) + '</i>');
+    target.finish(
+      answered.output,
+      '<i>Answered: ' + esc(answered.label) + '</i>',
+      'answered "' + answered.label + '" by ' + cb.from.id
+    );
     await tg.answerCallback(cb.id, answered.label);
   }
 }
