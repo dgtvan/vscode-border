@@ -1,6 +1,7 @@
 #include "codex_usage.h"
 #include "assistant_profile.h"
 #include "label_alias.h"
+#include "note_checklist.h"
 #include "note_template.h"
 #include "project_note.h"
 #include "profile_config.h"
@@ -757,6 +758,33 @@ void ProjectNoteTests() {
     size = LoadNotePopoverSize();
     Check(size.width == 640 && size.height == 420, "an unusably small popover size is ignored");
 }
+// Checklist markers inside a note (see note_checklist.h): what the note
+// popover reads to decide whether a click landed on a checkbox.
+void NoteChecklistTests() {
+    Check(!FindNoteChecklistMarker(L"").found, "an empty line has no checkbox");
+    Check(!FindNoteChecklistMarker(L"plain text").found, "ordinary text has no checkbox");
+    Check(!FindNoteChecklistMarker(L"[ ").found, "a line too short to hold a marker has none");
+
+    NoteChecklistMarker open = FindNoteChecklistMarker(L"[ ] call the vendor back");
+    Check(open.found && !open.checked && open.indent == 0, "\"[ ]\" is an unticked item");
+    NoteChecklistMarker done = FindNoteChecklistMarker(L"[x] send the invoice");
+    Check(done.found && done.checked && done.indent == 0, "\"[x]\" is a ticked item");
+    Check(FindNoteChecklistMarker(L"[X] shouting").checked, "an upper-case X is ticked too");
+    Check(FindNoteChecklistMarker(L"[ ]").found, "a marker with nothing after it is still an item");
+
+    // The indent is reported rather than ignored, so a continued list keeps
+    // the nesting the user typed.
+    NoteChecklistMarker nested = FindNoteChecklistMarker(L"	  [ ] nested");
+    Check(nested.found && nested.indent == 3, "leading whitespace is counted, not stripped");
+
+    // Anything else between the brackets is text the user wrote, not a
+    // checkbox the app should start toggling.
+    Check(!FindNoteChecklistMarker(L"[1] see below").found, "a bracketed number is not a checkbox");
+    Check(!FindNoteChecklistMarker(L"[-] maybe").found, "a bracketed dash is not a checkbox");
+    Check(!FindNoteChecklistMarker(L"[xx] twice").found, "two characters between the brackets is not a checkbox");
+    Check(!FindNoteChecklistMarker(L"see [ ] later").found, "a marker has to start the line");
+    Check(kNoteChecklistMarkerWidth == 3, "the marker is three characters wide");
+}
 // Note templates (see note_template.h). Same throwaway directory as
 // ProjectNoteTests, so note_templates.ini here is the test's own file.
 void NoteTemplateTests() {
@@ -830,6 +858,7 @@ int wmain(int argc, wchar_t** argv) {
     VSCodeProfileTests();
     ExternalEvidenceTests();
     ProjectNoteTests();
+    NoteChecklistTests();
     NoteTemplateTests();
     auto icon = RenderProfileIcon(L"Example", L"", kProfileIconSize);
     Check(icon.size() == kProfileIconSize * kProfileIconSize &&
