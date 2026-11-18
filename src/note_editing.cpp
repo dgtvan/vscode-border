@@ -1,4 +1,4 @@
-#include "note_checklist.h"
+#include "note_editing.h"
 
 #include "logger.h"
 
@@ -8,6 +8,25 @@
 #include <vector>
 
 namespace {
+
+bool IsBlank(wchar_t c) {
+    return c == L' ' || c == L'\t';
+}
+
+// Whether a marker starts exactly at `at`. The character before it has to be
+// whitespace (or nothing), so the brackets inside a word -- "array[x] = 1"
+// -- aren't read as a checkbox; what follows the marker is not restricted,
+// so "[x]done" counts.
+bool MarkerStartsAt(const std::wstring& line, size_t at, bool* checked) {
+    if (at + 2 >= line.size()) return false;
+    if (line[at] != L'[' || line[at + 2] != L']') return false;
+    if (at > 0 && !IsBlank(line[at - 1])) return false;
+    wchar_t inner = line[at + 1];
+    if (inner == L' ') *checked = false;
+    else if (inner == L'x' || inner == L'X') *checked = true;
+    else return false;
+    return true;
+}
 
 // The text of `line` without its break. Rich Edit and a plain EDIT answer
 // EM_GETLINE the same way: the first word of the buffer holds its size in
@@ -26,7 +45,7 @@ std::wstring LineText(HWND edit, int line) {
 
 // Character index at `pt` (client coords). The two control types take
 // opposite arguments for this one message.
-LONG CharFromPoint(const NoteChecklistBox& box, POINT pt) {
+LONG CharFromPoint(const NoteEditBox& box, POINT pt) {
     if (box.rich) {
         POINTL p = {pt.x, pt.y};
         return (LONG)SendMessageW(box.edit, EM_CHARFROMPOS, 0, (LPARAM)&p);
@@ -37,11 +56,11 @@ LONG CharFromPoint(const NoteChecklistBox& box, POINT pt) {
     return (LONG)LOWORD(SendMessageW(box.edit, EM_CHARFROMPOS, 0, MAKELPARAM(pt.x, pt.y)));
 }
 
-// Client coords of character `index`, used to bound the marker's own cell:
+// Client coords of character `index`, used to bound a marker's own cell:
 // EM_CHARFROMPOS answers with the *nearest* character, so without this a
 // click out to the right of a short line, or below the last line, would read
 // as a click on that line's marker.
-POINT PosFromChar(const NoteChecklistBox& box, LONG index) {
+POINT PosFromChar(const NoteEditBox& box, LONG index) {
     POINT pt = {0, 0};
     if (box.rich) {
         POINTL p = {0, 0};
@@ -64,7 +83,7 @@ struct FontMetrics {
     int charWidth = 0;
 };
 
-FontMetrics MeasureFont(const NoteChecklistBox& box) {
+FontMetrics MeasureFont(const NoteEditBox& box) {
     FontMetrics metrics;
     HDC dc = GetDC(box.edit);
     if (!dc) return metrics;
@@ -81,17 +100,16 @@ FontMetrics MeasureFont(const NoteChecklistBox& box) {
 
 // The character index of the marker `pt` is on, or -1 if it isn't on one.
 // `checked` (optional) comes back as that marker's current state.
-LONG MarkerHitTest(const NoteChecklistBox& box, POINT pt, bool* checked) {
+LONG MarkerHitTest(const NoteEditBox& box, POINT pt, bool* checked) {
     LONG at = CharFromPoint(box, pt);
     if (at < 0) return -1;
     LRESULT line = SendMessageW(box.edit, EM_LINEFROMCHAR, (WPARAM)at, 0);
     if (line < 0) return -1;
     LRESULT lineStart = SendMessageW(box.edit, EM_LINEINDEX, (WPARAM)line, 0);
     if (lineStart < 0) return -1;
-    NoteChecklistMarker marker = FindNoteChecklistMarker(LineText(box.edit, (int)line));
+    NoteChecklistMarker marker = NoteChecklistMarkerAt(LineText(box.edit, (int)line), (int)(at - lineStart));
     if (!marker.found) return -1;
-    LONG start = (LONG)lineStart + marker.indent;
-    if (at < start || at >= start + kNoteChecklistMarkerWidth) return -1;
+    LONG start = (LONG)lineStart + marker.offset;
     POINT left = PosFromChar(box, start);
     POINT after = PosFromChar(box, start + kNoteChecklistMarkerWidth);
     if (pt.x < left.x) return -1;
@@ -114,12 +132,12 @@ LONG MarkerHitTest(const NoteChecklistBox& box, POINT pt, bool* checked) {
 // Ticks or unticks the marker at `markerStart` by replacing just the
 // character between the brackets, leaving the caret after it rather than
 // selecting anything.
-void ToggleCheckbox(const NoteChecklistBox& box, LONG markerStart, bool checked) {
+void ToggleCheckbox(const NoteEditBox& box, LONG markerStart, bool checked) {
     SendMessageW(box.edit, EM_SETSEL, (WPARAM)(markerStart + 1), (LPARAM)(markerStart + 2));
     SendMessageW(box.edit, EM_REPLACESEL, TRUE, (LPARAM)(checked ? L" " : L"x"));
     LONG caret = markerStart + kNoteChecklistMarkerWidth;
     SendMessageW(box.edit, EM_SETSEL, (WPARAM)caret, (LPARAM)caret);
-    Log(L"note checklist: %ls an item", checked ? L"unticked" : L"ticked");
+    Log(L"note editing: %ls a checklist item", checked ? L"unticked" : L"ticked");
 }
 
 // The line the caret is on, which is what the keyboard shortcuts work from.
@@ -145,22 +163,24 @@ CaretLine LineAtCaret(HWND edit) {
     return info;
 }
 
-// Enter on a checklist item starts the next one, indented to match, so a
-// list is typed without retyping the marker. An item with nothing in it ends
-// the list instead: the marker comes off that line and the Enter is
-// swallowed, which is a way out of a list that needs no special key.
-// Anything else returns false, and Enter does what it always did.
-bool ContinueChecklist(const NoteChecklistBox& box) {
+// Enter after a checklist item that leads its line starts the next one,
+// indented to match, so a list is typed without retyping the marker. An item
+// with nothing in it ends the list instead: the marker comes off that line
+// and the Enter is swallowed, which is a way out of a list that needs no
+// special key. Anything else returns false, and Enter does what it always
+// did -- including on a line whose only marker sits at the end, which is a
+// checkbox to click rather than a list to continue.
+bool ContinueChecklist(const NoteEditBox& box) {
     CaretLine info = LineAtCaret(box.edit);
     if (!info.valid) return false;
-    NoteChecklistMarker marker = FindNoteChecklistMarker(info.text);
+    NoteChecklistMarker marker = LeadingNoteChecklistMarker(info.text);
     if (!marker.found) return false;
-    size_t bodyAt = (size_t)marker.indent + kNoteChecklistMarkerWidth;
+    size_t bodyAt = (size_t)marker.offset + kNoteChecklistMarkerWidth;
     // A caret inside the marker isn't "after the item", so Enter there
     // splits the line as it normally would rather than starting an item.
     if (info.caret < info.lineStart + (LONG)bodyAt) return false;
     if (info.text.substr(bodyAt).find_first_not_of(L" \t") == std::wstring::npos) {
-        SendMessageW(box.edit, EM_SETSEL, (WPARAM)(info.lineStart + marker.indent),
+        SendMessageW(box.edit, EM_SETSEL, (WPARAM)(info.lineStart + marker.offset),
                      (LPARAM)(info.lineStart + (LONG)info.text.size()));
         SendMessageW(box.edit, EM_REPLACESEL, TRUE, (LPARAM)L"");
         return true;
@@ -168,23 +188,25 @@ bool ContinueChecklist(const NoteChecklistBox& box) {
     // Rich Edit takes a lone CR as the paragraph break; a plain EDIT needs
     // the pair.
     std::wstring next = box.rich ? L"\r" : L"\r\n";
-    next += info.text.substr(0, (size_t)marker.indent);
+    next += info.text.substr(0, (size_t)marker.offset);
     next += L"[ ] ";
     SendMessageW(box.edit, EM_REPLACESEL, TRUE, (LPARAM)next.c_str());
     return true;
 }
 
 // Ctrl+L makes the caret's line a checklist item, or takes the marker off a
-// line that already is one -- a checkbox without typing the brackets, and
-// the way back from a line that became one by mistake.
-bool ToggleChecklistLine(const NoteChecklistBox& box) {
+// line that already leads with one -- a checkbox without typing the
+// brackets, and the way back from a line that became one by mistake. A
+// marker further along the line is left alone: it belongs to that text, not
+// to the line as a whole.
+bool ToggleChecklistLine(const NoteEditBox& box) {
     CaretLine info = LineAtCaret(box.edit);
     if (!info.valid) return false;
-    NoteChecklistMarker marker = FindNoteChecklistMarker(info.text);
+    NoteChecklistMarker marker = LeadingNoteChecklistMarker(info.text);
     if (marker.found) {
-        size_t cut = (size_t)marker.indent + kNoteChecklistMarkerWidth;
+        size_t cut = (size_t)marker.offset + kNoteChecklistMarkerWidth;
         if (cut < info.text.size() && info.text[cut] == L' ') ++cut; // the marker's own trailing space
-        LONG start = info.lineStart + marker.indent;
+        LONG start = info.lineStart + marker.offset;
         LONG end = info.lineStart + (LONG)cut;
         SendMessageW(box.edit, EM_SETSEL, (WPARAM)start, (LPARAM)end);
         SendMessageW(box.edit, EM_REPLACESEL, TRUE, (LPARAM)L"");
@@ -202,35 +224,92 @@ bool ToggleChecklistLine(const NoteChecklistBox& box) {
     return true;
 }
 
+// Shift+Tab: one indent level off the front of the caret's line -- a tab if
+// that is what indents it, otherwise up to kNoteIndentWidth spaces, so a
+// note indented either way outdents by one press. Returns false when the
+// line isn't indented, which leaves Shift+Tab doing nothing rather than
+// eating into the text.
+bool OutdentCaretLine(const NoteEditBox& box) {
+    CaretLine info = LineAtCaret(box.edit);
+    if (!info.valid || info.text.empty()) return false;
+    size_t remove = 0;
+    if (info.text[0] == L'\t') {
+        remove = 1;
+    } else {
+        while (remove < (size_t)kNoteIndentWidth && remove < info.text.size() && info.text[remove] == L' ') ++remove;
+    }
+    if (remove == 0) return false;
+    SendMessageW(box.edit, EM_SETSEL, (WPARAM)info.lineStart, (LPARAM)(info.lineStart + (LONG)remove));
+    SendMessageW(box.edit, EM_REPLACESEL, TRUE, (LPARAM)L"");
+    return true;
+}
+
 } // namespace
 
-NoteChecklistMarker FindNoteChecklistMarker(const std::wstring& line) {
+NoteChecklistMarker NoteChecklistMarkerAt(const std::wstring& line, int column) {
     NoteChecklistMarker marker;
-    size_t at = line.find_first_not_of(L" \t");
-    if (at == std::wstring::npos || at + 2 >= line.size()) return marker;
-    if (line[at] != L'[' || line[at + 2] != L']') return marker;
-    wchar_t inner = line[at + 1];
-    if (inner == L' ') marker.checked = false;
-    else if (inner == L'x' || inner == L'X') marker.checked = true;
-    else return marker;
-    marker.found = true;
-    marker.indent = (int)at;
+    if (column < 0) return marker;
+    // A marker is three characters wide, so the click can have landed on any
+    // of them: try the two offsets before `column` as well as `column`
+    // itself, nearest first.
+    for (int back = 0; back < kNoteChecklistMarkerWidth; back++) {
+        int at = column - back;
+        if (at < 0) break;
+        bool checked = false;
+        if (!MarkerStartsAt(line, (size_t)at, &checked)) continue;
+        marker.found = true;
+        marker.offset = at;
+        marker.checked = checked;
+        return marker;
+    }
     return marker;
 }
 
-NoteChecklistHandled HandleNoteChecklistMessage(const NoteChecklistBox& box, UINT msg, WPARAM wParam, LPARAM lParam) {
-    NoteChecklistHandled done;
+NoteChecklistMarker LeadingNoteChecklistMarker(const std::wstring& line) {
+    NoteChecklistMarker marker;
+    size_t at = line.find_first_not_of(L" \t");
+    if (at == std::wstring::npos) return marker;
+    bool checked = false;
+    if (!MarkerStartsAt(line, at, &checked)) return marker;
+    marker.found = true;
+    marker.offset = (int)at;
+    marker.checked = checked;
+    return marker;
+}
+
+NoteEditHandled HandleNoteEditMessage(const NoteEditBox& box, UINT msg, WPARAM wParam, LPARAM lParam) {
+    NoteEditHandled done;
     if (!box.edit) return done;
     bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+    bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
 
     switch (msg) {
         case WM_KEYDOWN:
-            if (wParam == VK_RETURN && !ctrl && (GetKeyState(VK_SHIFT) & 0x8000) == 0) {
+            if (wParam == VK_RETURN && !ctrl && !shift) {
                 // Typing, so the popover's own idle autosave covers it.
                 done.handled = ContinueChecklist(box);
             } else if (wParam == 'L' && ctrl) {
                 done.saveNow = ToggleChecklistLine(box);
                 done.handled = true; // swallowed either way, so the control can't take Ctrl+L for something else
+            } else if (wParam == VK_TAB && !ctrl) {
+                // The popover is a plain window, so nothing moves focus on
+                // Tab here and the key is free to indent. Ctrl+Tab is left
+                // alone as the way out to the buttons for anyone who wants
+                // it; Escape and the mouse are the others.
+                if (shift) {
+                    OutdentCaretLine(box);
+                } else {
+                    SendMessageW(box.edit, EM_REPLACESEL, TRUE, (LPARAM)L"\t");
+                }
+                done.handled = true; // swallowed either way: a Tab must never leave the text box
+            }
+            return done;
+        case WM_CHAR:
+            // A Tab handled above still arrives here as a character once
+            // TranslateMessage has had it, which would insert a second one.
+            if (wParam == VK_TAB && !ctrl) {
+                done.handled = true;
+                return done;
             }
             return done;
         case WM_LBUTTONDOWN:

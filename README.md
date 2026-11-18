@@ -303,27 +303,40 @@ popover that won't close.
 
 ### Note checklists
 
-A line that starts with `[ ]` or `[x]` is a checklist item, and **clicking
-the marker** ticks or unticks it:
+A `[ ]` or `[x]` anywhere in a note is a checklist item, and **clicking the
+marker** ticks or unticks it:
 
 ```
 [x] ask for the staging credentials
 [ ] rerun the import once they land
-[ ] https://example.com/ticket/42
+    [ ] indented under it, with Tab
+ring the vendor back          [ ]
+[x] two on one line [ ] also works
 ```
+
+It doesn't have to lead the line -- put it at the end, or several on one
+line, with any mix of spaces and tabs around it. The one restriction is that
+a marker starts the line or follows whitespace, so the brackets in
+`array[x] = 1` aren't a checkbox. Neither is anything other than a space or
+an `x` between them: `[1] see below` and `[-] maybe` are ordinary text.
 
 Only the three-character marker is clickable -- the cursor turns into a hand
 over it, the way it does over a link. Clicking the item's own text just
 places the caret, so reading or editing a checklist never ticks something
-off by accident, and a `[ ]` elsewhere in a line is ordinary text. So is
-anything else between brackets: `[1] see below` and `[-] maybe` are left
-alone, since only a space or an `x` means a checkbox.
+off by accident.
+
+**Tab** indents and **Shift+Tab** outdents (a tab, or up to four spaces off a
+space-indented line). The popover is a plain window rather than a dialog, so
+Tab is free to indent instead of moving focus; Ctrl+Tab is left as the way
+out to the buttons, along with Escape and the mouse.
 
 **Enter** on a checklist item starts the next one, indented to match, so a
 list is typed without retyping the marker. Pressing it on an item with
 nothing in it takes the marker off instead, which is how a list ends.
 **Ctrl+L** turns the line the caret is on into a checklist item, or takes
-the marker off one that already is -- a checkbox without typing brackets.
+the marker off one that already starts with it -- a checkbox without typing
+brackets. Both work from the marker that *leads* the line: one at the end of
+a line of prose is a checkbox to click, not a list to continue.
 
 Ticking an item is saved immediately rather than after the idle delay, and
 counts as one step for **Undo** below. Nothing about the format is special
@@ -1061,8 +1074,8 @@ to pick up worktrees created after the app started.
   favourites" above).
 - `src/project_note.*` -- persists/recalls the free-text note kept per hub item (see
   [notes](#project-list-hud-notes) above), plus the note popover's remembered size.
-- `src/note_checklist.*` -- the checklist behaviour inside a note's text box: finding `[ ]`/`[x]`
-  markers, hit-testing a click on one, and the Enter/Ctrl+L editing shortcuts (see [note
+- `src/note_editing.*` -- the editing behaviour added to a note's text box: finding `[ ]`/`[x]`
+  markers, hit-testing a click on one, and the Enter/Ctrl+L/Tab shortcuts (see [note
   checklists](#note-checklists) above). Knows only about the text box, not the popover or the hub.
 - `src/note_template.*`, `src/note_template_editor.*` -- reusable note bodies and the tray editor
   that manages them.
