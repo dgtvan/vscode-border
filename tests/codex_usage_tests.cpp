@@ -1,7 +1,7 @@
 #include "codex_usage.h"
 #include "assistant_profile.h"
 #include "label_alias.h"
-#include "note_checklist.h"
+#include "note_editing.h"
 #include "note_template.h"
 #include "project_note.h"
 #include "profile_config.h"
@@ -758,31 +758,56 @@ void ProjectNoteTests() {
     size = LoadNotePopoverSize();
     Check(size.width == 640 && size.height == 420, "an unusably small popover size is ignored");
 }
-// Checklist markers inside a note (see note_checklist.h): what the note
-// popover reads to decide whether a click landed on a checkbox.
+// Checklist markers inside a note (see note_editing.h): what the note
+// popover reads to decide whether a click landed on a checkbox, and whether
+// a line is a list item the keyboard shortcuts continue.
 void NoteChecklistTests() {
-    Check(!FindNoteChecklistMarker(L"").found, "an empty line has no checkbox");
-    Check(!FindNoteChecklistMarker(L"plain text").found, "ordinary text has no checkbox");
-    Check(!FindNoteChecklistMarker(L"[ ").found, "a line too short to hold a marker has none");
+    Check(!NoteChecklistMarkerAt(L"", 0).found, "an empty line has no checkbox");
+    Check(!NoteChecklistMarkerAt(L"plain text", 3).found, "ordinary text has no checkbox");
+    Check(!NoteChecklistMarkerAt(L"[ ", 0).found, "a line too short to hold a marker has none");
+    Check(!NoteChecklistMarkerAt(L"[ ] here", -1).found, "a negative column finds nothing");
 
-    NoteChecklistMarker open = FindNoteChecklistMarker(L"[ ] call the vendor back");
-    Check(open.found && !open.checked && open.indent == 0, "\"[ ]\" is an unticked item");
-    NoteChecklistMarker done = FindNoteChecklistMarker(L"[x] send the invoice");
-    Check(done.found && done.checked && done.indent == 0, "\"[x]\" is a ticked item");
-    Check(FindNoteChecklistMarker(L"[X] shouting").checked, "an upper-case X is ticked too");
-    Check(FindNoteChecklistMarker(L"[ ]").found, "a marker with nothing after it is still an item");
+    NoteChecklistMarker open = NoteChecklistMarkerAt(L"[ ] call the vendor back", 0);
+    Check(open.found && !open.checked && open.offset == 0, "\"[ ]\" is an unticked item");
+    NoteChecklistMarker done = NoteChecklistMarkerAt(L"[x] send the invoice", 0);
+    Check(done.found && done.checked && done.offset == 0, "\"[x]\" is a ticked item");
+    Check(NoteChecklistMarkerAt(L"[X] shouting", 1).checked, "an upper-case X is ticked too");
+    Check(NoteChecklistMarkerAt(L"[ ]", 2).found, "a marker with nothing after it is still an item");
 
-    // The indent is reported rather than ignored, so a continued list keeps
-    // the nesting the user typed.
-    NoteChecklistMarker nested = FindNoteChecklistMarker(L"	  [ ] nested");
-    Check(nested.found && nested.indent == 3, "leading whitespace is counted, not stripped");
+    // A click lands on any of the three characters, and on none of the
+    // others: the marker is the whole hit area and nothing beyond it is.
+    Check(NoteChecklistMarkerAt(L"[ ] item", 0).found, "a click on '[' finds the marker");
+    Check(NoteChecklistMarkerAt(L"[ ] item", 1).found, "a click between the brackets finds the marker");
+    Check(NoteChecklistMarkerAt(L"[ ] item", 2).found, "a click on ']' finds the marker");
+    Check(!NoteChecklistMarkerAt(L"[ ] item", 3).found, "a click on the space after the marker finds nothing");
+    Check(!NoteChecklistMarkerAt(L"[ ] item", 6).found, "a click on the item's text finds nothing");
+
+    // A marker doesn't have to lead the line: it can sit at the end of one,
+    // or several can share a line, with any amount of whitespace around.
+    NoteChecklistMarker trailing = NoteChecklistMarkerAt(L"ring the vendor back  [ ]", 23);
+    Check(trailing.found && !trailing.checked && trailing.offset == 22, "a marker at the end of a line is a checkbox");
+    Check(NoteChecklistMarkerAt(L"\tdone?\t[x]\t", 8).found, "tabs around a marker are fine");
+    Check(NoteChecklistMarkerAt(L"[x] one [ ] two", 1).checked, "the first of two markers on a line");
+    Check(!NoteChecklistMarkerAt(L"[x] one [ ] two", 9).checked, "the second of two markers on a line");
+    NoteChecklistMarker second = NoteChecklistMarkerAt(L"[x] one [ ] two", 10);
+    Check(second.found && second.offset == 8, "each marker on a line is found at its own offset");
+
+    // The leading marker is what Enter and Ctrl+L work from, so a trailing
+    // one must not read as a list item.
+    NoteChecklistMarker nested = LeadingNoteChecklistMarker(L"\t  [ ] nested");
+    Check(nested.found && nested.offset == 3, "leading whitespace is counted, not stripped");
+    Check(LeadingNoteChecklistMarker(L"[x] leads").found, "a marker at the start leads its line");
+    Check(!LeadingNoteChecklistMarker(L"ring them back [ ]").found, "a trailing marker does not lead its line");
+    Check(!LeadingNoteChecklistMarker(L"   ").found, "a blank line has no leading marker");
 
     // Anything else between the brackets is text the user wrote, not a
-    // checkbox the app should start toggling.
-    Check(!FindNoteChecklistMarker(L"[1] see below").found, "a bracketed number is not a checkbox");
-    Check(!FindNoteChecklistMarker(L"[-] maybe").found, "a bracketed dash is not a checkbox");
-    Check(!FindNoteChecklistMarker(L"[xx] twice").found, "two characters between the brackets is not a checkbox");
-    Check(!FindNoteChecklistMarker(L"see [ ] later").found, "a marker has to start the line");
+    // checkbox the app should start toggling -- and brackets inside a word
+    // aren't one either, whichever character they hold.
+    Check(!NoteChecklistMarkerAt(L"[1] see below", 1).found, "a bracketed number is not a checkbox");
+    Check(!NoteChecklistMarkerAt(L"[-] maybe", 1).found, "a bracketed dash is not a checkbox");
+    Check(!NoteChecklistMarkerAt(L"[xx] twice", 1).found, "two characters between the brackets is not a checkbox");
+    Check(!NoteChecklistMarkerAt(L"array[x] = 1", 6).found, "brackets inside a word are not a checkbox");
+    Check(NoteChecklistMarkerAt(L"[x]done", 1).found, "text straight after a marker still leaves a checkbox");
     Check(kNoteChecklistMarkerWidth == 3, "the marker is three characters wide");
 }
 // Note templates (see note_template.h). Same throwaway directory as
