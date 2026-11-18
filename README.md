@@ -341,6 +341,12 @@ the marker off one that already starts with it -- a checkbox without typing
 brackets. Both work from the marker that *leads* the line: one at the end of
 a line of prose is a checkbox to click, not a list to continue.
 
+All of it -- the clickable markers, Tab, Enter and Ctrl+L -- works the same
+in the **Text put into the note** box of the note template editor (tray >
+**Note Templates...**), which is where a standing checklist is usually
+written. Tab there would otherwise move focus to the next control, so the
+body box claims it; Ctrl+Tab still moves focus, in both places.
+
 Ticking an item is saved immediately rather than after the idle delay, and
 counts as one step for **Undo** below. Nothing about the format is special
 to this app: the note stays plain text in `notes.ini`, a note template can
