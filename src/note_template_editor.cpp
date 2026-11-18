@@ -2,6 +2,7 @@
 
 #include "focus_trace.h"
 #include "logger.h"
+#include "note_editing.h"
 #include "note_template.h"
 
 #include <windowsx.h>
@@ -321,6 +322,33 @@ HWND MakeButton(HWND parent, int id, const wchar_t* text, HINSTANCE hInstance, b
                            0, 0, 0, 0, parent, (HMENU)(UINT_PTR)id, hInstance, nullptr);
 }
 
+// The body box gets the same editing behaviour as the note popover's own:
+// clickable "[ ]" checkboxes, Enter continuing a list, Ctrl+L, Tab to
+// indent (see note_editing.h). A template is where a standing checklist is
+// written, so it would be odd to have to type the markers here and only be
+// able to click them there.
+//
+// Tab needs claiming twice over: DLGC_WANTTAB stops IsDialogMessageW
+// (see NoteTemplateEditorHandlesMessage) taking it for focus navigation
+// before the control ever sees it, and the handler then swallows it.
+// Ctrl+Tab still moves focus, as it does in the note popover.
+// The original procedure lives in the box's own GWLP_USERDATA rather than
+// in the editor state, which is cleared on WM_DESTROY while the child
+// windows are still being torn down and still sending messages here.
+LRESULT CALLBACK BodySubclassProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    WNDPROC original = (WNDPROC)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+    if (!original) return DefWindowProcW(hwnd, msg, wParam, lParam);
+    if (msg == WM_GETDLGCODE && (GetKeyState(VK_CONTROL) & 0x8000) == 0) {
+        return CallWindowProcW(original, hwnd, msg, wParam, lParam) | DLGC_WANTTAB;
+    }
+    NoteEditBox box = {hwnd, false, g_editor.font};
+    NoteEditHandled handled = HandleNoteEditMessage(box, msg, wParam, lParam);
+    // No autosave here, so `saveNow` has nothing to do: an edit raises
+    // EN_CHANGE like any other and the Save button lights up.
+    if (handled.handled) return handled.result;
+    return CallWindowProcW(original, hwnd, msg, wParam, lParam);
+}
+
 } // namespace
 
 void ShowNoteTemplateEditor(HINSTANCE hInstance, HWND owner) {
@@ -386,6 +414,10 @@ void ShowNoteTemplateEditor(HINSTANCE hInstance, HWND owner) {
         SendMessageW(child, WM_SETFONT, (WPARAM)g_editor.font, TRUE);
     }
     SendMessageW(g_editor.body, EM_SETLIMITTEXT, 0, 0);
+    NoteEditBox bodyBox = {g_editor.body, false, g_editor.font};
+    ApplyNoteTabStops(bodyBox);
+    WNDPROC bodyProc = (WNDPROC)SetWindowLongPtrW(g_editor.body, GWLP_WNDPROC, (LONG_PTR)BodySubclassProc);
+    SetWindowLongPtrW(g_editor.body, GWLP_USERDATA, (LONG_PTR)bodyProc);
 
     g_editor.items = LoadNoteTemplates();
     RefillList(g_editor.items.empty() ? -1 : 0);
