@@ -301,6 +301,36 @@ closing asks first, with "keep it open so I can copy the text out" as the
 default answer, rather than discarding anything quietly or trapping you in a
 popover that won't close.
 
+### Note checklists
+
+A line that starts with `[ ]` or `[x]` is a checklist item, and **clicking
+the marker** ticks or unticks it:
+
+```
+[x] ask for the staging credentials
+[ ] rerun the import once they land
+[ ] https://example.com/ticket/42
+```
+
+Only the three-character marker is clickable -- the cursor turns into a hand
+over it, the way it does over a link. Clicking the item's own text just
+places the caret, so reading or editing a checklist never ticks something
+off by accident, and a `[ ]` elsewhere in a line is ordinary text. So is
+anything else between brackets: `[1] see below` and `[-] maybe` are left
+alone, since only a space or an `x` means a checkbox.
+
+**Enter** on a checklist item starts the next one, indented to match, so a
+list is typed without retyping the marker. Pressing it on an item with
+nothing in it takes the marker off instead, which is how a list ends.
+**Ctrl+L** turns the line the caret is on into a checklist item, or takes
+the marker off one that already is -- a checkbox without typing brackets.
+
+Ticking an item is saved immediately rather than after the idle delay, and
+counts as one step for **Undo** below. Nothing about the format is special
+to this app: the note stays plain text in `notes.ini`, a note template can
+carry a ready-made checklist, and the text reads the same anywhere you
+paste it.
+
 ### Undoing a note
 
 **Undo** steps the note back to how it was before your last edit, and keeps
@@ -1029,6 +1059,13 @@ to pick up worktrees created after the app started.
 - `src/label_alias.*` -- persists/recalls user-set label aliases (see "Project list HUD aliases" above).
 - `src/favourites.*` -- persists/recalls the "+" button's favourite projects list (see "Project list HUD
   favourites" above).
+- `src/project_note.*` -- persists/recalls the free-text note kept per hub item (see
+  [notes](#project-list-hud-notes) above), plus the note popover's remembered size.
+- `src/note_checklist.*` -- the checklist behaviour inside a note's text box: finding `[ ]`/`[x]`
+  markers, hit-testing a click on one, and the Enter/Ctrl+L editing shortcuts (see [note
+  checklists](#note-checklists) above). Knows only about the text box, not the popover or the hub.
+- `src/note_template.*`, `src/note_template_editor.*` -- reusable note bodies and the tray editor
+  that manages them.
 - `src/ai_provider.h` -- abstract interface an AI coding assistant integration implements (install/remove its
   config, read back its reported status, manual clear) -- see "AI status indicator" above.
 - `src/claude_provider.*` -- Claude Code's `AiProvider` implementation: installs/removes its hook

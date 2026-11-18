@@ -7,7 +7,7 @@ $compiler = (Get-Command g++.exe -ErrorAction Stop).Source
 $sourceNames = @('config', 'codex_usage', 'codex_usage_client', 'codex_usage_protocol', 'codex_provider', 'vscode_profiles',
                  'file_util', 'json_scan', 'text_util', 'logger', 'layered_rendering', 'profile_icon', 'assistant_profile', 'window_profile', 'profile_config', 'usage_rings',
                  'claude_usage', 'usage_format', 'vscode_cli', 'vscode_installs', 'focus_trace', 'dpi_util',
-                 'label_alias', 'project_note', 'note_template')
+                 'label_alias', 'project_note', 'note_checklist', 'note_template')
 $testSources = $sourceNames | ForEach-Object { Join-Path $repoDir "src\$_.cpp" }
 $testExe = Join-Path $testOutDir 'codex_usage_tests.exe'
 New-Item -ItemType Directory -Force -Path $testOutDir | Out-Null

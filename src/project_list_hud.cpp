@@ -9,6 +9,7 @@
 #include "layered_rendering.h"
 #include "logger.h"
 #include "monitor_scenario.h"
+#include "note_checklist.h"
 #include "note_template.h"
 #include "project_note.h"
 #include "taskbar_backdrop.h"
@@ -1399,6 +1400,20 @@ static LRESULT CALLBACK NoteEditSubclassProc(HWND hwnd, UINT msg, WPARAM wParam,
     if (msg == WM_KEYDOWN && wParam == VK_ESCAPE) {
         PostMessageW(GetParent(hwnd), WM_CLOSE, 0, 0);
         return 0;
+    }
+    // Checklist markers get first refusal on clicks and on Enter/Ctrl+L
+    // (see note_checklist.h); everything it doesn't take is ordinary text
+    // editing. GWLP_USERDATA on the popover is the HUD state, and only for
+    // the box it created -- a message arriving while the popover is being
+    // torn down finds nothing and goes straight to the control.
+    ProjectListHudState* state = (ProjectListHudState*)GetWindowLongPtrW(GetParent(hwnd), GWLP_USERDATA);
+    if (state && state->noteEdit == hwnd) {
+        NoteChecklistBox box = {hwnd, state->noteRich, state->noteFont};
+        NoteChecklistHandled checklist = HandleNoteChecklistMessage(box, msg, wParam, lParam);
+        // The edit went in through the control, so EN_CHANGE has already
+        // recorded the step for Undo; this only skips the idle delay.
+        if (checklist.saveNow) SaveNoteNow(state);
+        if (checklist.handled) return checklist.result;
     }
     return CallWindowProcW(origProc, hwnd, msg, wParam, lParam);
 }
