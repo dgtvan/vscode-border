@@ -328,7 +328,10 @@ off by accident.
 **Tab** indents and **Shift+Tab** outdents (a tab, or up to four spaces off a
 space-indented line). The popover is a plain window rather than a dialog, so
 Tab is free to indent instead of moving focus; Ctrl+Tab is left as the way
-out to the buttons, along with Escape and the mouse.
+out to the buttons, along with Escape and the mouse. The tab stops are a
+quarter inch, half what both text boxes use by default: a note is an outline
+of short lines, where the default jump pushes the text most of the way
+across the popover for one level of nesting.
 
 **Enter** on a checklist item starts the next one, indented to match, so a
 list is typed without retyping the marker. Pressing it on an item with
