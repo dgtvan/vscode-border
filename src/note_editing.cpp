@@ -2,6 +2,9 @@
 
 #include "logger.h"
 
+#define _RICHEDIT_VER 0x0500
+#include <richedit.h>
+
 #include <windowsx.h>
 
 #include <algorithm>
@@ -275,6 +278,34 @@ NoteChecklistMarker LeadingNoteChecklistMarker(const std::wstring& line) {
     marker.offset = (int)at;
     marker.checked = checked;
     return marker;
+}
+
+void ApplyNoteTabStops(const NoteEditBox& box) {
+    if (!box.edit) return;
+    if (!box.rich) {
+        // A plain EDIT measures tab stops in dialog template units, four to
+        // an average character, and defaults to one every 32 -- so half is
+        // 16. One value sets every stop to a multiple of it.
+        int stop = 16;
+        SendMessageW(box.edit, EM_SETTABSTOPS, (WPARAM)1, (LPARAM)&stop);
+        InvalidateRect(box.edit, nullptr, TRUE);
+        return;
+    }
+    // Rich Edit holds tab stops per paragraph and only applies a paragraph
+    // format to the selection, so the whole text is selected for the call
+    // and the caret put back afterwards. The stops are listed out rather
+    // than given once: past the last one it falls back to its own default
+    // spacing, which is the width being replaced here.
+    PARAFORMAT pf = {};
+    pf.cbSize = sizeof(pf);
+    pf.dwMask = PFM_TABSTOPS;
+    pf.cTabCount = MAX_TAB_STOPS;
+    for (int i = 0; i < MAX_TAB_STOPS; i++) pf.rgxTabs[i] = (i + 1) * kNoteTabWidthTwips;
+    CHARRANGE selection = {0, 0};
+    SendMessageW(box.edit, EM_EXGETSEL, 0, (LPARAM)&selection);
+    SendMessageW(box.edit, EM_SETSEL, 0, (LPARAM)-1);
+    SendMessageW(box.edit, EM_SETPARAFORMAT, 0, (LPARAM)&pf);
+    SendMessageW(box.edit, EM_EXSETSEL, 0, (LPARAM)&selection);
 }
 
 NoteEditHandled HandleNoteEditMessage(const NoteEditBox& box, UINT msg, WPARAM wParam, LPARAM lParam) {

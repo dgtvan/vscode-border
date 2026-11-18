@@ -1274,6 +1274,15 @@ static void LayoutNoteWindow(HWND note, ProjectListHudState* state) {
 // usual EN_CHANGE -> autosave path records it like anything else typed --
 // and then saves at once rather than waiting out the idle delay, since a
 // template is a deliberate action worth having on disk immediately.
+// Rich Edit resets a paragraph's tab stops when the text is replaced in
+// code, so the note's own (narrower) stops go back on after every wholesale
+// replacement -- see ApplyNoteTabStops.
+static void ReapplyNoteTabStops(ProjectListHudState* state) {
+    if (!state || !state->noteEdit) return;
+    NoteEditBox box = {state->noteEdit, state->noteRich, state->noteFont};
+    ApplyNoteTabStops(box);
+}
+
 // Puts `text` into the box in place of whatever is there, recording what it
 // replaced so Undo can bring it back, and saves at once rather than waiting
 // out the idle delay -- a replacement is one deliberate act, not typing.
@@ -1285,6 +1294,7 @@ static void ReplaceNoteText(ProjectListHudState* state, const std::wstring& text
     state->noteSuppressChange = true;
     SetWindowTextW(state->noteEdit, LfToCrLf(text).c_str());
     state->noteSuppressChange = false;
+    ReapplyNoteTabStops(state);
     std::wstring now;
     if (NoteTextOf(state->noteEdit, state->noteRich, now)) {
         state->noteText = now;
@@ -1310,6 +1320,7 @@ static void UndoNote(ProjectListHudState* state) {
     state->noteSuppressChange = true;
     SetWindowTextW(state->noteEdit, LfToCrLf(previous).c_str());
     state->noteSuppressChange = false;
+    ReapplyNoteTabStops(state);
     std::wstring now;
     if (NoteTextOf(state->noteEdit, state->noteRich, now)) {
         state->noteText = now;
@@ -1698,6 +1709,10 @@ static void ShowNoteEditor(HWND hud, ProjectListHudState* state, const ProjectLi
     } else {
         SendMessageW(edit, EM_SETLIMITTEXT, 0, 0); // 0 means no limit for a multiline EDIT
     }
+    // Half-width tab stops, for both control types -- the default jump is
+    // most of a narrow popover for one level of nesting.
+    NoteEditBox tabBox = {edit, rich, state->noteFont};
+    ApplyNoteTabStops(tabBox);
     SendMessageW(edit, EM_SETSEL, (WPARAM)initial.size(), (LPARAM)initial.size()); // caret at the end
     SendMessageW(edit, EM_SCROLLCARET, 0, 0);
 

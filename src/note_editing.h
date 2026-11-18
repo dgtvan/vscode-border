@@ -15,7 +15,9 @@
 //  - Enter after a checklist item that *leads* its line starts the next
 //    item, and Ctrl+L makes a line into an item or takes the marker off it.
 //  - Tab indents, Shift+Tab outdents -- neither control does this on its
-//    own here, since the popover is a plain window rather than a dialog.
+//    own here, since the popover is a plain window rather than a dialog --
+//    against tab stops half the width the controls use by default (see
+//    ApplyNoteTabStops).
 //
 // This module knows about the text box and nothing else -- not the popover
 // around it, not the hub, not which project the note belongs to. The
@@ -24,6 +26,10 @@
 
 const int kNoteChecklistMarkerWidth = 3; // "[ ]"
 const int kNoteIndentWidth = 4;          // spaces Shift+Tab takes off a space-indented line
+// A quarter inch, half of the half-inch tab stop both controls default to.
+// A note is an outline of short lines, where the default jump pushes the
+// text most of the way across a narrow popover for one level of nesting.
+const int kNoteTabWidthTwips = 360;
 
 struct NoteChecklistMarker {
     bool found = false;
@@ -56,6 +62,13 @@ struct NoteEditBox {
     bool rich = false;
     HFONT font = nullptr; // what the box draws in, for measuring a marker's cell
 };
+
+// Puts `kNoteTabWidthTwips` tab stops on the box. Rich Edit keeps tab stops
+// per paragraph, so this has to be applied to the whole text and applied
+// again whenever the text is replaced wholesale (a template, an undo) --
+// typing inherits the stops of the paragraph it continues, so ordinary
+// editing needs nothing.
+void ApplyNoteTabStops(const NoteEditBox& box);
 
 struct NoteEditHandled {
     bool handled = false; // the message was consumed: return `result` and don't pass it on
