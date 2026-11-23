@@ -226,23 +226,18 @@ actions, favourites, close.
 - **Note** opens a scratch pad for that project -- see
   [notes](#project-list-hud-notes) below. It sits at the top because, unlike
   everything under it, it's about the project rather than about the window.
-- **Reopen As** is a submenu of the [assistant profiles](#assistant-profiles)
-  (every configured one, the window's own marked `(current)`): picking one
-  closes the window (VS Code still asks about unsaved changes) and, once
-  it's gone, opens its folder again in a new window as that profile -- not
-  before, since VS Code keeps one window per folder and would just bring the
-  old one forward. If the window is still open a minute later (the close was
-  cancelled), nothing is reopened. Reopening as the account the window
-  already runs is worth having: a window only keeps its assistant while it
-  is the window the CLI opened, so one that has since switched folder -- a
-  worktree opened in place, **File > Open Folder** -- can end up without the
-  assistant extension at all, and this is what puts it back (see
-  [One assistant per window](#one-assistant-per-window)). The submenu is
-  omitted when no account is configured.
+- **Reopen As** is a submenu of the other [assistant profiles](#assistant-profiles)
+  (every configured one but the window's own): picking one closes the
+  window (VS Code still asks about unsaved changes) and, once it's gone,
+  opens its folder again in a new window as that profile -- not before,
+  since VS Code keeps one window per folder and would just bring the old
+  one forward. If the window is still open a minute later (the close was
+  cancelled), nothing is reopened. The submenu is omitted when there is no
+  other configured account.
 - **Open in AI CLI** starts a terminal CLI session in this window's folder
   -- see [AI CLI launches](#ai-cli-launches). It's a submenu of the
-  assistant accounts: unlike **Reopen As** this doesn't touch the window, it
-  just opens a terminal beside it. Left off for
+  assistant accounts, this window's own included: unlike **Reopen As** this
+  doesn't touch the window, it just opens a terminal beside it. Left off for
   a window whose folder isn't known.
 - **Copy Directory Path** puts the window's open folder on the clipboard as
   plain text.
