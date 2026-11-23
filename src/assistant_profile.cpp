@@ -461,7 +461,10 @@ std::wstring ProfileWindowArguments(const std::wstring& id) {
     return L" --profile \"" + p->vscodeProfile + L"\"";
 }
 
-std::wstring ProfileExtensionArguments(const std::wstring& id) {
+std::wstring ProfileExtensionArguments(const std::wstring& id, bool vscodeAlreadyRunning) {
+    // Would land on the VS Code process rather than this window -- see the
+    // header. Nothing is disabled rather than disabling it everywhere.
+    if (!vscodeAlreadyRunning) return L"";
     const Profile* p = FindProfile(id);
     std::wstring args;
     if (!p || p->type != ProfileType::Claude) args += L" --disable-extension anthropic.claude-code";

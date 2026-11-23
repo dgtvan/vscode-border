@@ -173,10 +173,13 @@ void ConfigTests(const std::wstring& dir) {
           environmentValue(codex, L"CLAUDE_CONFIG_DIR").empty(), "Codex sets only its selected account folder");
     Check(environmentValue(claude, L"CLAUDE_CONFIG_DIR") == cfg.profiles[1].configDir &&
           environmentValue(claude, L"CODEX_HOME").empty(), "Claude sets only its selected account folder");
-    Check(ProfileExtensionArguments(L"").find(L"anthropic.claude-code") != std::wstring::npos &&
-          ProfileExtensionArguments(L"").find(L"openai.chatgpt") != std::wstring::npos, "None disables both chat extensions");
-    Check(ProfileExtensionArguments(ProfileId(cfg.profiles[0])) == L" --disable-extension anthropic.claude-code" &&
-          ProfileExtensionArguments(ProfileId(cfg.profiles[1])) == L" --disable-extension openai.chatgpt", "selected provider disables the other extension");
+    Check(ProfileExtensionArguments(L"", true).find(L"anthropic.claude-code") != std::wstring::npos &&
+          ProfileExtensionArguments(L"", true).find(L"openai.chatgpt") != std::wstring::npos, "None disables both chat extensions");
+    Check(ProfileExtensionArguments(ProfileId(cfg.profiles[0]), true) == L" --disable-extension anthropic.claude-code" &&
+          ProfileExtensionArguments(ProfileId(cfg.profiles[1]), true) == L" --disable-extension openai.chatgpt", "selected provider disables the other extension");
+    Check(ProfileExtensionArguments(ProfileId(cfg.profiles[0]), false).empty() &&
+              ProfileExtensionArguments(L"", false).empty(),
+          "a launch that starts VS Code disables nothing, so the flags cannot leak to the process");
     Check(!RunVSCodeCli(L"nonexistent.cmd", L"-n", L"codex:C:\\removed-account"), "removed profile cannot fall back to another account");
     SetEnvironmentVariableW(L"CLAUDE_CONFIG_DIR", oldClaude.empty() ? nullptr : oldClaude.c_str());
     SetEnvironmentVariableW(L"CODEX_HOME", oldCodex.empty() ? nullptr : oldCodex.c_str());

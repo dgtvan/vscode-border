@@ -802,7 +802,13 @@ profile_2_vscode_profile=Codex Personal
   provider and normalized path; slot/name changes do not change identity.
 - **Launching:** Claude sets `CLAUDE_CONFIG_DIR` and disables the Codex
   extension (`openai.chatgpt`) in the new window. Codex sets `CODEX_HOME`
-  and disables Claude (`anthropic.claude-code`). None disables both. Both
+  and disables Claude (`anthropic.claude-code`). None disables both. The
+  extension is only disabled when VS Code is already running, so the flag
+  reaches the window rather than the process: a launch that starts VS Code
+  would put it on the process command line, where it applies to every window
+  of that session and comes back as "disabled by the environment" in any
+  window that reloads. The first window of a session is pinned by its VS
+  Code profile alone. Both
   environment variables are explicitly set, clearing the unselected one
   so an inherited account cannot choose the window's assistant. Other
   extensions stay enabled. The selected assistant must be installed and
