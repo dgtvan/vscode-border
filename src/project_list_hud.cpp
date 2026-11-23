@@ -928,9 +928,10 @@ static void SetProfileMenuIcon(HMENU m, const std::wstring& profile) {
 }
 
 // Appends a configured assistant profile to `m` as item
-// `id`, with its icon.
-static void AppendProfileMenuItem(HMENU m, UINT id, const std::wstring& profile) {
-    AppendMenuW(m, MF_STRING, id, ProfileMenuText(profile).c_str());
+// `id`, with its icon. `suffix` is appended to the name as-is, for a note
+// about the item that isn't part of the account's name.
+static void AppendProfileMenuItem(HMENU m, UINT id, const std::wstring& profile, const wchar_t* suffix = L"") {
+    AppendMenuW(m, MF_STRING, id, (ProfileMenuText(profile) + suffix).c_str());
     SetProfileMenuIcon(m, profile);
 }
 
@@ -1759,10 +1760,15 @@ static void ShowItemContextMenu(HWND hud, ProjectListHudState* state, int index,
     // than a menu whose shape/enabled-state shifts as that data trickles
     // in, show every possible item, all disabled, so it's unambiguous:
     // nothing here is usable yet.
-    // "Reopen As" closes this window and opens its folder again as another
-    // assistant profile (any configured one but the window's own) -- see
-    // vscode_cli.h's CloseAndReopenVSCodeWindows. Left off with no path, or
-    // when there's no other profile.
+    // "Reopen As" closes this window and opens its folder again as an
+    // assistant profile -- see vscode_cli.h's CloseAndReopenVSCodeWindows.
+    // Every configured account is listed, the window's own marked
+    // "(current)": reopening as the account it already runs is a repair, not
+    // a no-op. A window only holds its assistant while it is the window the
+    // CLI opened, so one that has since switched folder (a worktree opened
+    // in place, File > Open Folder) can be left without the extension, and
+    // relaunching it as the same account is what puts it back. Left off with
+    // no path, or when no account is configured.
     if (!state) return;
     bool loading = entry.loading;
     bool hasPath = !loading && !entry.path.empty();
@@ -1790,8 +1796,8 @@ static void ShowItemContextMenu(HWND hud, ProjectListHudState* state, int index,
         HMENU reopenMenu = CreatePopupMenu();
         for (size_t slot = 0; slot < profiles.size(); slot++) {
             const std::wstring& profile = profiles[slot];
-            if (entry.profileKnown && SameProfile(profile, entry.profile)) continue;
-            AppendProfileMenuItem(reopenMenu, kReopenAsBase + (UINT)slot, profile);
+            bool current = entry.profileKnown && SameProfile(profile, entry.profile);
+            AppendProfileMenuItem(reopenMenu, kReopenAsBase + (UINT)slot, profile, current ? L" (current)" : L"");
         }
         if (GetMenuItemCount(reopenMenu) > 0) {
             AppendMenuW(menu, MF_POPUP, (UINT_PTR)reopenMenu, L"Reopen As");
