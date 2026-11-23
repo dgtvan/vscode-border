@@ -35,7 +35,19 @@ std::wstring ProfileEnvironment(const std::wstring& id);
 // no longer configured, and for a provider with no such variable.
 std::wstring ProfileEnvironmentAssignment(const std::wstring& id);
 
-std::wstring ProfileExtensionArguments(const std::wstring& id);
+// ` --disable-extension <id>` for the assistant extensions this account's
+// window must not run -- the other provider's, or both for None.
+//
+// Only passed when VS Code is already running (`vscodeAlreadyRunning`).
+// These flags belong to the window the CLI opens, but when the CLI call is
+// what *starts* VS Code they land on the process instead: every window of
+// that process then has them in its environment, and any window that
+// reloads -- which opening another folder in it does -- comes back with the
+// extension "disabled by the environment", whatever account it runs. See
+// bugs/2026-11-23-disable-extension-leaked-to-the-vscode-process.md. The
+// first window of a session is pinned by its VS Code profile instead (see
+// ProfileWindowArguments), which is what survives a reload anyway.
+std::wstring ProfileExtensionArguments(const std::wstring& id, bool vscodeAlreadyRunning);
 
 // ` --profile "<name>"` for the VS Code profile this account's windows are
 // opened with (profile_<n>_vscode_profile), which is what keeps the window's
