@@ -55,6 +55,9 @@ extension.
 
 ## Fix
 
+> Superseded the same day: the flags were removed entirely. See **History**. The first fix, as
+> written at the time, was:
+
 `ProfileExtensionArguments` now takes `vscodeAlreadyRunning` and returns nothing when it is false, so
 the flags are only ever passed to a VS Code that is already up and can apply them per window.
 `vscode_cli.cpp` works that out with `AnyVSCodeProcessRunning()` (a Toolhelp scan for `Code.exe` /
@@ -83,4 +86,22 @@ to the VS Code profile rather than disabled process-wide.
 
 ## History
 
-- 2026-11-23: first fix (this commit).
+- 2026-11-23: first fix -- `--disable-extension` passed only when VS Code is already running
+  (7e97d99).
+- 2026-11-23: **the flags were removed altogether**, which is the better fix. The first fix still
+  passed them whenever VS Code happened to be up, so the window kept a per-window disable list that
+  it lost on its next reload -- and then fell back to whatever the process carried. The recurrence
+  that showed this: a window opened from the hub as a Claude account at 16:01:48 was tracked as
+  `pid=20432` -- the **same** Electron main process started at 08:15 with the leaked flag, because on
+  Windows every VS Code window lives in one main process, so a new window cannot escape the process
+  argv. `Anthropic.claude-code` activated normally at 16:01:51 (the per-window list for a Claude
+  account names only `openai.chatgpt`), the folder was switched in place to a worktree at 16:06:14,
+  and the window came back at 16:06:16 without it while all 19 other extensions activated.
+
+  Checking what the flags were for showed they were never load-bearing: each VS Code profile already
+  installs only its own account's assistant (`User\profiles\<id>\extensions.json` -- the two Claude
+  profiles have `anthropic.claude-code` and neither OpenAI extension; the Codex profile has
+  `openai.chatgpt` + `openai.codex-audio` and no Claude extension), which is what the README already
+  tells users to set up and what survives a reload. So the flags only ever disabled extensions that
+  were not in the profile to begin with, while creating this bug. `ProfileExtensionArguments` and
+  `AnyVSCodeProcessRunning` are gone, and no launch passes `--disable-extension` any more.
