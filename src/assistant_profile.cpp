@@ -215,6 +215,16 @@ void RescanLocksIfDue() {
 
 } // namespace
 
+std::wstring ProfileForVSCodeProfileName(const std::wstring& name) {
+    const Profile* p = ProfileForVSCodeProfile(name);
+    return p ? ProfileId(*p) : std::wstring();
+}
+
+std::wstring LastProfileForFolder(const std::wstring& folder) {
+    if (folder.empty()) return L"";
+    return ProfileForVSCodeProfileName(VSCodeProfileForFolder(TrimTrailingSeparators(folder)));
+}
+
 std::vector<std::wstring> ConfiguredProfileIds() {
     std::vector<std::wstring> out;
     for (const Profile& p : g_config.profiles) {

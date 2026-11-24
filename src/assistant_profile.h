@@ -18,6 +18,22 @@ HBITMAP GetProfileMenuBitmap(const std::wstring& id);
 // External Codex windows with an unknown account remain unknown.
 bool ProfileOfWindow(HWND target, const std::wstring& path, const std::wstring& folderName, std::wstring& profile);
 
+// The configured account `folder` was last opened as, from VS Code's own
+// record of which profile the folder is associated with (see
+// vscode_profiles.h). That record is the only lasting one there is -- this
+// app's own launch records live only as long as the window does (see
+// NoteProfileLaunch) -- and it covers folders opened before the app ran, or
+// by VS Code itself. Empty when VS Code has no association for the folder
+// (never opened, or last opened on the default profile) or when the profile
+// it names belongs to no configured account.
+std::wstring LastProfileForFolder(const std::wstring& folder);
+
+// The configured account whose windows open with VS Code profile `name`
+// (profile_<n>_vscode_profile), empty for none -- including for a VS Code
+// profile no account claims. Exposed for tests; LastProfileForFolder is what
+// reads the association.
+std::wstring ProfileForVSCodeProfileName(const std::wstring& name);
+
 // Which account a window this app did not launch runs, from the only two
 // kinds of evidence there are about it: `lockProfile`, the account whose
 // live Claude IDE lock names the window's folder (the newest one, empty when
