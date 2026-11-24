@@ -442,7 +442,9 @@ launches](#ai-cli-launches). Below them, past a divider, is
 **Recent** (see below), then past another divider a
 **Favourites** submenu: your saved favourite projects/folders
 sorted by name, one submenu per favourite -- hover a favourite's name to expand it to
-**Open in New Window As** (a submenu of the assistant profiles to open it as;
+**Open in New Window As Last - _account_** (one click, straight onto the
+account the folder was last opened as -- see below), **Open in New Window
+As** (a submenu of the assistant profiles to open it as;
 on an open folder it just brings its window forward, whatever profile that
 runs), **Open in AI CLI** (a terminal CLI session in that folder -- see
 [AI CLI launches](#ai-cli-launches)), **Copy Directory Path** / **Open Directory in File Explorer** (as
@@ -461,7 +463,19 @@ open, though -- the "+" button's own menu is the way to remove one that
 isn't. A favourite is the folder, matched by its path (not label text),
 whatever [assistant profile](#assistant-profiles) its window runs: the star shows
 for it in any profile, and it stores no profile -- **Open in New Window As**
-picks one each time. A favourite's alias is keyed by the label its window
+picks one each time.
+
+**Open in New Window As Last - _account_** is the shortcut for the usual
+case: it opens the folder as the account it was last opened as, and names
+that account in the item so there's no guessing. It needs no record of its
+own -- VS Code already stores which profile each folder was last opened with
+(`profileAssociations` in `storage.json`, the same association the app reads
+to tell an externally-opened window's account), so it is also right for
+folders opened before the app was running, or by VS Code itself. The item is
+simply absent when that record names nothing usable: a folder VS Code never
+opened, one last opened on the default profile, or one on a VS Code profile
+no configured account claims. Opening the folder from here pins it to that
+account's VS Code profile again, as any **Open in New Window As** does. A favourite's alias is keyed by the label its window
 showed when last seen open (for a git repo that includes the branch), so it
 applies again as long as the folder opens to the same label. Favourites are
 stored in `favourites.ini` next to `config.ini`. Favourites are never opened automatically.

@@ -1936,7 +1936,10 @@ void ShowProjectItemMenuForWindow(HWND hud, const ProjectListHudEntry& entry, PO
 // or not, favourite or not -- and, after another separator, a "Favourites"
 // submenu holding the saved favourite projects (see favourites.h) sorted by
 // label. Each project is its own
-// submenu -- hovering its name expands it to "Open in New Window As" (a
+// submenu -- hovering its name expands it to "Open in New Window As Last -
+// <account>" (the account VS Code has the folder associated with, i.e. the
+// one it was last opened as -- see LastProfileForFolder; absent when the
+// folder names none), "Open in New Window As" (a
 // submenu of every profile it could open as -- see vscode_cli.h's
 // OpenNewVSCodeWindow; on an open folder it just re-activates its window,
 // whatever profile that runs), "Copy Directory Path" / "Open Directory in
@@ -1997,7 +2000,8 @@ static void ShowNewWindowButtonMenu(HWND hud, ProjectListHudState* state, POINT 
 
     // Command ids: per project i, toggle favourite = 1 + i, set alias =
     // kSetAliasBase + i, clear alias = kClearAliasBase + i, copy path =
-    // kCopyPathBase + i, open in Explorer = kExplorerBase + i, open as profile
+    // kCopyPathBase + i, open in Explorer = kExplorerBase + i, open as the
+    // account the folder was last opened as = kOpenLastBase + i, open as profile
     // slot j = kOpenAsBase + i*kOpenAsStride + j, open in the AI CLI as
     // profile slot j = kOpenCliBase + i*kOpenAsStride + j; start as profile
     // slot j = kStartAsBase + j and start the AI CLI as profile slot j in
@@ -2010,7 +2014,7 @@ static void ShowNewWindowButtonMenu(HWND hud, ProjectListHudState* state, POINT 
     // kOpenAsBase slot j and its kOpenCliBase slot j need not be the same
     // account.
     const UINT kSetAliasBase = 0x400, kClearAliasBase = 0x800;
-    const UINT kCopyPathBase = 0xC00, kExplorerBase = 0x1000;
+    const UINT kCopyPathBase = 0xC00, kExplorerBase = 0x1000, kOpenLastBase = 0x1400;
     const UINT kOpenAsBase = 0x2000, kOpenAsStride = 16; // ten configured accounts
     const UINT kOpenCliBase = 0x4000; // same stride as kOpenAsBase
     const UINT kStartAsBase = 0x8000, kStartCliBase = 0x9000, kStartCliStride = 2;
@@ -2038,6 +2042,19 @@ static void ShowNewWindowButtonMenu(HWND hud, ProjectListHudState* state, POINT 
         for (size_t i = first; i < last; i++) {
             const FavouriteProject& p = projects[i];
             HMENU sub = CreatePopupMenu();
+            // "...As Last" first: reopening a project on the account it was
+            // last on is the common case, and naming that account in the item
+            // saves both the hover into the submenu and the guess at which
+            // one it was. Left out entirely when there's nothing to name --
+            // VS Code records no association for a folder it never opened or
+            // last opened on the default profile, and the profile it does
+            // name may belong to no configured account.
+            const std::wstring last = profiles.empty() ? std::wstring() : LastProfileForFolder(p.path);
+            if (!last.empty()) {
+                std::wstring text = L"Open in New Window As Last - " + ProfileMenuText(last);
+                AppendMenuW(sub, MF_STRING, kOpenLastBase + (UINT)i, text.c_str());
+                SetProfileMenuIcon(sub, last);
+            }
             if (profiles.empty()) {
                 AppendMenuW(sub, MF_STRING, kOpenAsBase + (UINT)i * kOpenAsStride, L"Open in New Window");
             } else {
@@ -2127,6 +2144,23 @@ static void ShowNewWindowButtonMenu(HWND hud, ProjectListHudState* state, POINT 
         OpenNewVSCodeWindow(AnyTrackedWindow(state), projects[i].path,
                             i < favouriteCount ? L"hud-favourite-open-as" : L"hud-recent-open-as",
                             profiles.empty() ? std::wstring() : profiles[slot]);
+        return;
+    }
+    if (cmd >= (int)kOpenLastBase) {
+        size_t i = (size_t)(cmd - (int)kOpenLastBase);
+        if (i >= projects.size()) return;
+        // Read again rather than carried over from building the menu: the
+        // association can have moved while the menu was up (another window
+        // opened the folder), and what the item promises is the account the
+        // folder is on now.
+        std::wstring last = LastProfileForFolder(projects[i].path);
+        if (last.empty()) {
+            Log(L"%ls: [%ls] -> Open in New Window As Last -- the folder no longer names an account",
+                i < favouriteCount ? L"favourites" : L"recent", projects[i].label.c_str());
+            return;
+        }
+        OpenNewVSCodeWindow(AnyTrackedWindow(state), projects[i].path,
+                            i < favouriteCount ? L"hud-favourite-open-as-last" : L"hud-recent-open-as-last", last);
         return;
     }
     if (cmd >= (int)kCopyPathBase) {
