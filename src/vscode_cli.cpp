@@ -6,7 +6,6 @@
 #include "logger.h"
 #include "vscode_installs.h"
 
-#include <tlhelp32.h>
 
 #include <algorithm>
 #include <cwchar>
@@ -101,29 +100,6 @@ bool ResolveVSCodeCliShim(HWND runningWindow, std::wstring& outCmdPath) {
     return false;
 }
 
-// Whether a VS Code is already running, so this launch will be handed to it
-// rather than starting one. Decides whether the window's
-// `--disable-extension` flags can be passed at all -- see
-// assistant_profile.h's ProfileExtensionArguments.
-bool AnyVSCodeProcessRunning() {
-    HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-    if (snapshot == INVALID_HANDLE_VALUE) return false;
-    PROCESSENTRY32W entry = {};
-    entry.dwSize = sizeof(entry);
-    bool found = false;
-    if (Process32FirstW(snapshot, &entry)) {
-        do {
-            if (_wcsicmp(entry.szExeFile, L"Code.exe") == 0 ||
-                _wcsicmp(entry.szExeFile, L"Code - Insiders.exe") == 0) {
-                found = true;
-                break;
-            }
-        } while (Process32NextW(snapshot, &entry));
-    }
-    CloseHandle(snapshot);
-    return found;
-}
-
 bool RunVSCodeCli(const std::wstring& cmdPath, const std::wstring& args, const std::wstring& profile) {
     if (!profile.empty() && !FindProfile(profile)) {
         LogWarn(L"VS Code launch refused: selected profile is no longer configured");
@@ -132,14 +108,12 @@ bool RunVSCodeCli(const std::wstring& cmdPath, const std::wstring& args, const s
     wchar_t system32[MAX_PATH] = {};
     GetSystemDirectoryW(system32, MAX_PATH);
     std::wstring cmdExe = std::wstring(system32) + L"\\cmd.exe";
-    bool vscodeRunning = AnyVSCodeProcessRunning();
-    std::wstring extensionArgs = ProfileExtensionArguments(profile, vscodeRunning);
-    if (!vscodeRunning && !profile.empty()) {
-        Log(L"this launch starts VS Code, so the other assistant's extension is left to the VS Code "
-            L"profile rather than disabled process-wide");
-    }
-    std::wstring commandLine = L"cmd.exe /d /c \"\"" + cmdPath + L"\" " + args + ProfileWindowArguments(profile) +
-                               extensionArgs + L"\"";
+    // No --disable-extension: the window's assistant is pinned by its VS Code
+    // profile, which installs only that account's extension. The flag landed on
+    // the VS Code process whenever a launch started it -- see
+    // bugs/2026-11-23-disable-extension-leaked-to-the-vscode-process.md.
+    std::wstring commandLine =
+        L"cmd.exe /d /c \"\"" + cmdPath + L"\" " + args + ProfileWindowArguments(profile) + L"\"";
     std::wstring environment = ProfileEnvironment(profile);
     STARTUPINFOW si = {sizeof(si)};
     si.dwFlags = STARTF_USESHOWWINDOW;

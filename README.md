@@ -800,20 +800,18 @@ profile_2_vscode_profile=Codex Personal
   such as `%USERPROFILE%\.claude` and `%USERPROFILE%\.codex`. Paths accept
   environment expansion and UNC folders. Duplicate accounts are matched by
   provider and normalized path; slot/name changes do not change identity.
-- **Launching:** Claude sets `CLAUDE_CONFIG_DIR` and disables the Codex
-  extension (`openai.chatgpt`) in the new window. Codex sets `CODEX_HOME`
-  and disables Claude (`anthropic.claude-code`). None disables both. The
-  extension is only disabled when VS Code is already running, so the flag
-  reaches the window rather than the process: a launch that starts VS Code
-  would put it on the process command line, where it applies to every window
-  of that session and comes back as "disabled by the environment" in any
-  window that reloads. The first window of a session is pinned by its VS
-  Code profile alone. Both
-  environment variables are explicitly set, clearing the unselected one
-  so an inherited account cannot choose the window's assistant. Other
-  extensions stay enabled. The selected assistant must be installed and
-  enabled in the VS Code profile. Terminal CLI commands remain available.
-  Both of those only hold for the window being opened -- see
+- **Launching:** Claude sets `CLAUDE_CONFIG_DIR`, Codex sets `CODEX_HOME`,
+  and None sets neither. Both environment variables are explicitly set,
+  clearing the unselected one so an inherited account cannot choose the
+  window's assistant. Which assistant extension a window has is left to its
+  VS Code profile, which installs only that account's: no launch passes
+  `--disable-extension`, because the flag landed on the VS Code *process*
+  whenever the launch was what started VS Code, and then applied to every
+  window of that session -- any window that reloaded came back with the
+  extension "disabled by the environment", whatever account it ran. The
+  selected assistant must be installed and enabled in the VS Code profile.
+  Terminal CLI commands remain available. The environment only holds for the
+  window being opened -- see
   [One assistant per window](#one-assistant-per-window).
 - **VS Code profile:** `_vscode_profile` names a VS Code profile to open this
   account's windows with (`code --profile`), which is the only setting that
@@ -845,16 +843,21 @@ profile_2_vscode_profile=Codex Personal
 
 #### One assistant per window
 
-Neither the environment nor the disabled extension survives on its own. VS
-Code's `--disable-extension` is, in its own help, "not persisted and ...
-effective only when the command opens a new window", so it is gone as soon as
-the window reloads -- which opening a folder in it does. And a window VS Code
+The environment a launch passes does not survive on its own. A window VS Code
 opens by itself (**File > Open Folder**, a worktree picker, **New Window**)
 gets the VS Code process's environment, not the one this app passed for the
 window it was opened from, so `CLAUDE_CONFIG_DIR` falls back to whatever the
-user account sets. Both mean such a window can run a different account than
+user account sets. Such a window can therefore run a different account than
 the window it came from -- including the one whose terminal you then type
 `claude` in.
+
+Disabling the other assistant's extension per launch is no help either, and
+this app does not do it. VS Code's `--disable-extension` is, in its own help,
+"not persisted and ... effective only when the command opens a new window",
+so it is gone as soon as the window reloads -- which opening a folder in it
+does -- and when the launch is what *starts* VS Code the flag lands on the
+process instead, where it disables that extension in every window of the
+session.
 
 A VS Code profile does survive both: it carries its own enabled extensions
 and its own settings, and VS Code hands it to windows it opens itself. So to
