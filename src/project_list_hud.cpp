@@ -1776,8 +1776,10 @@ static void ShowItemContextMenu(HWND hud, ProjectListHudState* state, int index,
     // own sake, rather than to do something to the window. Disabled while
     // loading for the same reason as the alias items -- it's keyed by
     // rawLabel, which may still change.
-    AppendMenuW(menu, itemFlags, 9, L"Note");
-    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    // Temporarily hidden: the note feature is parked, so the item isn't
+    // offered. The id 9 handler stays in place.
+    // AppendMenuW(menu, itemFlags, 9, L"Note");
+    // AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     // Reopen As ids: kReopenAsBase + the configured profile's index.
     // Open in AI CLI ids: kOpenCliBase + the CLI-capable profile's index.
     const UINT kReopenAsBase = 0x100, kOpenCliBase = 0x200;
