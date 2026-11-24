@@ -692,14 +692,14 @@ void ExternalEvidenceTests() {
     g_config.profiles = {first, second, codex};
     std::wstring firstId = ProfileId(first), secondId = ProfileId(second), codexId = ProfileId(codex);
 
-    // What "Open in New Window As Last - <account>" names: the folder's VS
-    // Code profile mapped back to a configured account (see
-    // LastProfileForFolder, which reads the association itself).
+    // Which account "Open in New Window as Last" opens as, and whose icon it
+    // carries: the folder's VS Code profile mapped back to a configured
+    // account (see LastProfileForFolder, which reads the association itself).
     Check(ProfileForVSCodeProfileName(L"vs-two") == secondId &&
               ProfileForVSCodeProfileName(L"VS-CODEX") == codexId,
           "a VS Code profile name maps back to the account that opens with it");
     Check(ProfileForVSCodeProfileName(L"").empty() && ProfileForVSCodeProfileName(L"vs-unclaimed").empty(),
-          "no account, and so no 'As Last' item, for a VS Code profile none claims");
+          "no account, and so no 'as Last' item, for a VS Code profile none claims");
 
     Check(ProfileFromExternalEvidence(secondId, L"vs-one") == secondId,
           "a live Claude lock outranks the folder's VS Code profile when both name Claude accounts");

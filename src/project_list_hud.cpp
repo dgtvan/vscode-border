@@ -1936,10 +1936,10 @@ void ShowProjectItemMenuForWindow(HWND hud, const ProjectListHudEntry& entry, PO
 // or not, favourite or not -- and, after another separator, a "Favourites"
 // submenu holding the saved favourite projects (see favourites.h) sorted by
 // label. Each project is its own
-// submenu -- hovering its name expands it to "Open in New Window As Last -
-// <account>" (the account VS Code has the folder associated with, i.e. the
-// one it was last opened as -- see LastProfileForFolder; absent when the
-// folder names none), "Open in New Window As" (a
+// submenu -- hovering its name expands it to "Open in New Window as Last"
+// (the account VS Code has the folder associated with, i.e. the one it was
+// last opened as -- shown as the item's icon; see LastProfileForFolder,
+// absent when the folder names none), "Open in New Window As" (a
 // submenu of every profile it could open as -- see vscode_cli.h's
 // OpenNewVSCodeWindow; on an open folder it just re-activates its window,
 // whatever profile that runs), "Copy Directory Path" / "Open Directory in
@@ -2042,17 +2042,16 @@ static void ShowNewWindowButtonMenu(HWND hud, ProjectListHudState* state, POINT 
         for (size_t i = first; i < last; i++) {
             const FavouriteProject& p = projects[i];
             HMENU sub = CreatePopupMenu();
-            // "...As Last" first: reopening a project on the account it was
-            // last on is the common case, and naming that account in the item
-            // saves both the hover into the submenu and the guess at which
-            // one it was. Left out entirely when there's nothing to name --
-            // VS Code records no association for a folder it never opened or
-            // last opened on the default profile, and the profile it does
-            // name may belong to no configured account.
+            // "...as Last" first: reopening a project on the account it was
+            // last on is the common case, and it saves the hover into the
+            // submenu below. Which account that is shows as the item's icon
+            // rather than in its text. Left out entirely when there is no
+            // such account -- VS Code records no association for a folder it
+            // never opened or last opened on the default profile, and the
+            // profile it does name may belong to no configured account.
             const std::wstring last = profiles.empty() ? std::wstring() : LastProfileForFolder(p.path);
             if (!last.empty()) {
-                std::wstring text = L"Open in New Window As Last - " + ProfileMenuText(last);
-                AppendMenuW(sub, MF_STRING, kOpenLastBase + (UINT)i, text.c_str());
+                AppendMenuW(sub, MF_STRING, kOpenLastBase + (UINT)i, L"Open in New Window as Last");
                 SetProfileMenuIcon(sub, last);
             }
             if (profiles.empty()) {
@@ -2155,7 +2154,7 @@ static void ShowNewWindowButtonMenu(HWND hud, ProjectListHudState* state, POINT 
         // folder is on now.
         std::wstring last = LastProfileForFolder(projects[i].path);
         if (last.empty()) {
-            Log(L"%ls: [%ls] -> Open in New Window As Last -- the folder no longer names an account",
+            Log(L"%ls: [%ls] -> Open in New Window as Last -- the folder no longer names an account",
                 i < favouriteCount ? L"favourites" : L"recent", projects[i].label.c_str());
             return;
         }
