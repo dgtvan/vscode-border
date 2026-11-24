@@ -442,9 +442,9 @@ launches](#ai-cli-launches). Below them, past a divider, is
 **Recent** (see below), then past another divider a
 **Favourites** submenu: your saved favourite projects/folders
 sorted by name, one submenu per favourite -- hover a favourite's name to expand it to
-**Open in New Window As Last - _account_** (one click, straight onto the
-account the folder was last opened as -- see below), **Open in New Window
-As** (a submenu of the assistant profiles to open it as;
+**Open in New Window as Last** (one click, straight onto the account the
+folder was last opened as, shown as the item's icon -- see below), **Open in
+New Window As** (a submenu of the assistant profiles to open it as;
 on an open folder it just brings its window forward, whatever profile that
 runs), **Open in AI CLI** (a terminal CLI session in that folder -- see
 [AI CLI launches](#ai-cli-launches)), **Copy Directory Path** / **Open Directory in File Explorer** (as
@@ -465,10 +465,9 @@ whatever [assistant profile](#assistant-profiles) its window runs: the star show
 for it in any profile, and it stores no profile -- **Open in New Window As**
 picks one each time.
 
-**Open in New Window As Last - _account_** is the shortcut for the usual
-case: it opens the folder as the account it was last opened as, and names
-that account in the item so there's no guessing. It needs no record of its
-own -- VS Code already stores which profile each folder was last opened with
+**Open in New Window as Last** is the shortcut for the usual case: it opens
+the folder as the account it was last opened as, which account that is
+showing as the item's icon. It needs no record of its own -- VS Code already stores which profile each folder was last opened with
 (`profileAssociations` in `storage.json`, the same association the app reads
 to tell an externally-opened window's account), so it is also right for
 folders opened before the app was running, or by VS Code itself. The item is
