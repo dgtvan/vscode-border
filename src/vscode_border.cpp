@@ -177,7 +177,9 @@ static void ShowTrayMenu(HWND hwnd) {
     AppendMenuW(menu, MF_STRING, ID_TRAY_RELOAD, L"Reload Config");
     AppendMenuW(menu, MF_STRING, ID_TRAY_OPEN_CONFIG, L"Open Config");
     AppendMenuW(menu, MF_STRING, ID_TRAY_OPEN_LOG_FOLDER, L"Open Log Folder");
-    AppendMenuW(menu, MF_STRING, ID_TRAY_NOTE_TEMPLATES, L"Note Templates...");
+    // Temporarily hidden: the note feature is parked, so the template editor
+    // isn't offered. The ID_TRAY_NOTE_TEMPLATES handler stays in place.
+    // AppendMenuW(menu, MF_STRING, ID_TRAY_NOTE_TEMPLATES, L"Note Templates...");
     AppendMenuW(menu, MF_STRING, ID_TRAY_CAPTURE_SNAPSHOT, L"Capture Diagnostic Snapshot");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, ID_TRAY_EXIT, L"Exit");
