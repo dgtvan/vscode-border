@@ -300,7 +300,7 @@ void WriteHeader(Report& rep, const std::wstring& snapshotDir, bool screenshotSa
              AreOverlaysHidden() ? L"  <-- borders are not on screen, so the screenshot and pixel samples "
                                    L"can't show them; geometry below is still what the app would draw"
                                  : L"");
-    rep.Line(L"tracked VS Code windows: %zu", TrackedWindowCount());
+    rep.Line(L"tracked windows (VS Code + hub-launched AI CLI terminals): %zu", TrackedWindowCount());
     rep.Line(L"warnings logged this run: %ls", HasWarnings() ? L"yes" : L"no");
     rep.Line(L"session log: %ls", GetLogFilePath().c_str());
     rep.Line(L"");
@@ -601,13 +601,14 @@ std::vector<PixelSample> WindowEdgeSamples(const RECT& physFrame) {
 
 void WriteTrackedWindows(Report& rep, const std::vector<TrackedWindowDiag>& tracked, const ScreenCapture* cap,
                          const std::vector<ZWindow>& zOrder) {
-    rep.Section(L"TRACKED VS CODE WINDOWS (target + its border overlay)");
+    rep.Section(L"TRACKED WINDOWS (target + its border overlay)");
     HWND fg = GetForegroundWindow();
     int t = g_config.thickness;
     for (const TrackedWindowDiag& d : tracked) {
         HWND w = d.target;
         rep.Line(L"");
-        rep.Line(L"target %p pid=%lu%ls", w, d.pid, w == fg ? L"  <-- FOREGROUND" : L"");
+        rep.Line(L"target %p pid=%lu kind=%ls%ls", w, d.pid, d.aiTerminal ? L"ai-terminal" : L"vscode",
+                 w == fg ? L"  <-- FOREGROUND" : L"");
         rep.Line(L"  title=[%ls]", TitleOf(w, 400).c_str());
         rep.Line(L"  label=[%ls] rawLabel=[%ls] borderLabel=[%ls] branch=[%ls] folderName=[%ls] repoName=[%ls] "
                  L"loading=%d",

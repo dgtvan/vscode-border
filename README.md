@@ -122,6 +122,7 @@ first build):
 | `ai_indicator_color_working` / `_attention` / `_waiting` | Hex `RRGGBB` colors for the 3 states -- see below. |
 | `ai_indicator_border_color` | Indicator border color: `auto` (black/white by contrast) or a fixed hex `RRGGBB`. Default `auto`. |
 | `ai_cli_terminal` | Which terminal an [AI CLI launch](#ai-cli-launches) opens in: `auto` (Windows Terminal when installed, else a console window), `windows-terminal`, or `cmd`. Default `auto`. |
+| `ai_cli_track_terminals` | Give a terminal the hub launched its own border and hub item (`true`), or leave the launch untracked (`false`) -- see [Tracked CLI terminals](#tracked-cli-terminals). Only hub-launched terminals are ever tracked. Default `true`. |
 | `usage_meter_enabled` | Show usage rings at the right end of the project list HUD (`true`/`false` -- see [Claude usage rings](#claude-usage-rings) and [Codex usage rings](#codex-usage-rings)). Default `true`; also the master switch for Codex rings. |
 | `usage_meter_refresh_minutes` | How often to re-read Claude and enabled Codex usage, in minutes (1-60). Default `5`. |
 | `profile_<N>_type` / `_profile_path` | Ten shared assistant account slots: `Claude`, `Codex`, or `None`. Empty type or path means no assistant. Paths are explicit absolute folders; no implicit default account. See [Assistant profiles](#assistant-profiles). |
@@ -554,9 +555,58 @@ account path containing a `;` can't go through `wt.exe` at all (it reads `;`
 as a tab separator, with no escape that survives the handoff), so those
 launches fall back to a console window, with a log line saying so.
 
-A CLI session is a launch and nothing more: the terminal window gets no
-border, no hub item, no AI status dot and no usage ring of its own. Those
-all remain VS Code-only.
+#### Tracked CLI terminals
+
+A terminal started this way is tracked like a VS Code window: it gets its
+own colored border, its own hub item -- with the account's profile badge and
+the folder's AI status dot -- and its item's right-click menu, the same one a
+VS Code item has. Turn that off with `ai_cli_track_terminals=false` and a
+launch goes back to being a launch and nothing more. Usage rings stay
+per-account, so a CLI session doesn't add one.
+
+Only terminals this app launched are ever adopted. A terminal you started
+yourself is left alone: the app would be guessing at its account and its
+folder, which are exactly what the profile badge, the border color and the
+folder-matched AI status must not guess at.
+
+The window is recognized by the title the launch gives it (`<account> -
+<folder>`, set with `wt --title` and, under the console host, with cmd's own
+`title` command), with the process it was started from as a fallback. Claude
+Code retitles its terminal with whatever it's working on; that's ignored
+once the window is tracked, so the item's label, alias and place in the hub
+don't move while it works.
+
+The title is only a reliable name for the window until the CLI replaces it,
+and a window can spend that whole time hidden: with Windows Terminal as
+Windows' default terminal app, a launch forced to the console host
+(`ai_cli_terminal=cmd`) gets a window that is created, titled by cmd,
+retitled by the CLI, and only then shown -- by which point neither the title
+nor the process would still identify it, since the window belongs to a
+Windows Terminal that was already running. So a window is matched to its
+launch as soon as it stirs, hidden or not, and that claim is held until the
+window is actually shown and gets its border and item. Two consequences
+worth knowing:
+
+- An item stands for a *window*, not for a session. That only matters with
+  Windows Terminal set to reuse an existing window (`windowingBehavior`),
+  where the session opens as a tab in a window that's already there: the
+  window as a whole is then what gets the border and the item, under this
+  session's label, because a window's title is its active tab's. Its other
+  tabs are along for the ride, and closing the session's tab leaves the item
+  until the window itself closes. If the reused window isn't recognized at
+  all, the launch simply gets no item, and the log says so 60 seconds later.
+- A terminal item carries the same label as the VS Code window on the same
+  folder, told apart by a `❯` prompt marker in front of it. They share that
+  label's alias and drag-order slot too (see
+  [aliases](#project-list-hud-aliases)), so renaming the project renames
+  both, and the hub keeps the two items next to each other.
+
+Its menu leaves out **Reopen As** -- a CLI session is started, not reopened,
+and **Open in AI CLI** already starts another one as any account without
+disturbing this one. **Close Window** sends the terminal the same close
+request its own X button does. The tray's **Close All Windows** and
+**Restart All Windows** don't touch CLI terminals: "all windows" there means
+VS Code.
 
 ### AI status indicator
 
@@ -1140,7 +1190,8 @@ to pick up worktrees created after the app started.
 - `src/worktree_resolver.*` -- maps a git worktree's folder name back to its main repo name, and resolves a
   folder's real absolute path (used for the AI status indicator's window matching).
 - `src/vscode_settings.*` -- auto-manages VS Code's `window.title` setting to match `show_label` (see [Getting the repo/branch label](#getting-the-repobranch-label-instead-of-just-the-folder-name)).
-- `src/window_discovery.*` -- finding/filtering VS Code top-level windows.
+- `src/window_discovery.*` -- finding/filtering the top-level windows this app can track: VS Code windows, and
+  terminal windows, which only count once `ai_terminal.*` recognizes one as a launch of its own.
 - `src/overlay.*` -- passive per-window border overlay creation/painting.
 - `src/project_list_hud.*` -- interactive desktop project-list HUD: sorts/sizes/positions itself from the entries it's given, plus hover focus, click, move, and resize behavior.
 - `src/layered_rendering.*` -- shared alpha-blended text helpers for layered windows.
@@ -1149,6 +1200,9 @@ to pick up worktrees created after the app started.
 - `src/ai_cli.*` -- starts an assistant's terminal CLI on a given account and folder (see "AI CLI launches"
   above): the per-provider CLI table, locating the executable, choosing the terminal host, and carrying the
   account variable through the command line.
+- `src/ai_terminal.*` -- matches a terminal window to the AI CLI launch that opened it, so tracking knows its
+  account and folder (see [Tracked CLI terminals](#tracked-cli-terminals) above). Holds each launch until its
+  window appears, and drops it if none does.
 - `src/vscode_cli.*` -- locates VS Code's `code`/`code-insiders` CLI shim; opens new VS Code windows and closes all of them (shared by the hub and the tray menu).
 - `src/vscode_installs.*` -- remembers VS Code's install from its windows (`vscode_installs.ini`), so a new
   window can be opened once none is open, without configuration.

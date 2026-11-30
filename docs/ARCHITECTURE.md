@@ -72,15 +72,28 @@ See `bugs/2026-10-27-border-misplaced-on-scaled-monitor.md`.
 
 ## Window detection: which events, and why more than one
 
-A VS Code window is tracked when it passes `IsCandidateTopLevelWindow`
-(visible, unowned, not a tool window, `Chrome_WidgetWin_1` class, non-empty
-title) *and* its process is `Code.exe`/`Code - Insiders.exe`. Several
-events can trigger a (re-)check, each catching a case the others miss:
+A VS Code window is tracked when `CandidateWindowKindOf` calls it a
+candidate (visible, unowned, not a tool window, `Chrome_WidgetWin_1` class,
+non-empty title) *and* its process is `Code.exe`/`Code - Insiders.exe`.
+
+A terminal window (`CASCADIA_HOSTING_WINDOW_CLASS` for Windows Terminal,
+`ConsoleWindowClass` for the console host) is a candidate too, but is only
+tracked when `ai_terminal.cpp` recognizes it as the window of an AI CLI
+session this app launched -- by the title the launch set, or by the process
+it started. No other terminal is ever tracked: its account and working
+folder would be guesses, and those are what the item's badge, border color
+and AI status are built on. Everything downstream is the same code either
+way; what differs is that a terminal's label, folder and account come from
+the launch instead of from its title, which the CLI owns and keeps
+rewriting.
+
+Several events can trigger a (re-)check, each catching a case the others
+miss:
 
 | Event | Why it's needed |
 |---|---|
 | `EVENT_OBJECT_CREATE` / `EVENT_OBJECT_SHOW` | The obvious "a window appeared" signal. |
-| `EVENT_OBJECT_NAMECHANGE` | A new window is often shown *before* its title is set. Without this, a window whose title was empty at SHOW-time would sit untracked until the next safety-net rescan. |
+| `EVENT_OBJECT_NAMECHANGE` | A new window is often shown *before* its title is set. Without this, a window whose title was empty at SHOW-time would sit untracked until the next safety-net rescan. It is also where a hidden terminal window is claimed for the launch that opened it, before it is trackable at all -- the launch's title is only a reliable name for the window until the CLI replaces it, which under the console host can happen while the window is still hidden. For a window already tracked as a CLI terminal, a retitle is ignored outright: there, it is the CLI reporting what it is doing. |
 | `EVENT_OBJECT_DESTROY` | Removes the overlay and frees the window's color slot. |
 | `EVENT_OBJECT_LOCATIONCHANGE` | Move/resize/Z-order/visibility changes -- keeps the overlay glued to its target. |
 | `EVENT_SYSTEM_FOREGROUND` | Bringing a window to the front (e.g. alt-tab) is a pure z-order change with no move/resize, which `LOCATIONCHANGE` isn't reliably fired for. Without this, the overlay only restacks itself on the next safety-net rescan -- a noticeable lag when switching back to a VS Code window. |

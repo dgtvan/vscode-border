@@ -33,22 +33,34 @@ bool IsVSCodeExe(const std::wstring& name) {
     return lower == L"code.exe" || lower == L"code - insiders.exe";
 }
 
-bool IsCandidateTopLevelWindow(HWND hwnd) {
-    if (!IsWindowVisible(hwnd)) return false;
-    if (GetWindow(hwnd, GW_OWNER) != nullptr) return false;
+CandidateWindowKind CandidateWindowKindOf(HWND hwnd) {
+    if (!IsWindowVisible(hwnd)) return CandidateWindowKind::None;
+    if (GetWindow(hwnd, GW_OWNER) != nullptr) return CandidateWindowKind::None;
 
     LONG exStyle = GetWindowLongW(hwnd, GWL_EXSTYLE);
-    if (exStyle & WS_EX_TOOLWINDOW) return false;
+    if (exStyle & WS_EX_TOOLWINDOW) return CandidateWindowKind::None;
 
     wchar_t cls[256] = {};
     GetClassNameW(hwnd, cls, 256);
-    if (wcscmp(cls, L"Chrome_WidgetWin_1") != 0) return false;
+    CandidateWindowKind kind = CandidateWindowKind::None;
+    if (wcscmp(cls, L"Chrome_WidgetWin_1") == 0) {
+        kind = CandidateWindowKind::VSCode;
+    } else if (wcscmp(cls, L"CASCADIA_HOSTING_WINDOW_CLASS") == 0 || wcscmp(cls, L"ConsoleWindowClass") == 0) {
+        // Windows Terminal and the classic console host -- the two hosts an
+        // AI CLI launch can land in (see ai_cli.h's terminal hosting).
+        kind = CandidateWindowKind::Terminal;
+    }
+    if (kind == CandidateWindowKind::None) return kind;
 
     wchar_t title[512] = {};
     GetWindowTextW(hwnd, title, 512);
-    if (title[0] == L'\0') return false;
+    if (title[0] == L'\0') return CandidateWindowKind::None;
 
-    return true;
+    return kind;
+}
+
+bool IsCandidateTopLevelWindow(HWND hwnd) {
+    return CandidateWindowKindOf(hwnd) != CandidateWindowKind::None;
 }
 
 namespace {

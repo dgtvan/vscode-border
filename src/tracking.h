@@ -67,7 +67,9 @@ void CleanupAllTracked();
 size_t TrackedWindowCount();
 
 // Every currently tracked VS Code top-level window, in no particular order
-// (e.g. for the tray icon's Close All Windows).
+// (e.g. for the tray icon's Close All Windows) -- hub-launched AI CLI
+// terminals are tracked too (see ai_terminal.h) but deliberately left out
+// of this list, since closing or restarting "all windows" means VS Code.
 std::vector<HWND> GetTrackedWindows();
 
 // Every tracked window as a ReopenWindow (see vscode_cli.h) -- its folder
@@ -98,6 +100,7 @@ struct TrackedWindowDiag {
     std::wstring branch;
     std::wstring folderName;
     std::wstring repoName;
+    bool aiTerminal = false; // a terminal the hub launched an AI CLI session in, not a VS Code window
 };
 std::vector<TrackedWindowDiag> GetTrackedWindowDiagnostics();
 

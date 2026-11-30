@@ -1,5 +1,6 @@
 #include "ai_cli.h"
 
+#include "ai_terminal.h"
 #include "assistant_profile.h"
 #include "logger.h"
 
@@ -113,9 +114,17 @@ std::wstring CmdExe() {
 // `cli` is already quoted if it needs to be -- a resolved path is, a bare
 // command name is not, so a CLI that isn't installed is reported by cmd as
 // `'codex' is not recognized` rather than `'"codex"' is not recognized`.
-std::wstring CmdCommand(const std::wstring& cli, const std::wstring& profile) {
+//
+// `title` is applied with cmd's own `title` command so the window carries
+// it under the console host too, not just where `wt --title` sets it -- that
+// title is how the launch's window is recognized, and given a border and a
+// hub item of its own (see ai_terminal.h). It is set before anything else
+// runs, so the window is already recognizable by the time the CLI starts
+// retitling it after whatever it is doing.
+std::wstring CmdCommand(const std::wstring& cli, const std::wstring& profile, const std::wstring& title) {
     std::wstring assignment = ProfileEnvironmentAssignment(profile);
     std::wstring command = L"/d /k ";
+    if (!title.empty()) command += L"title " + title + L"&";
     if (!assignment.empty()) command += L"set " + assignment + L"&";
     return command + cli;
 }
@@ -123,7 +132,7 @@ std::wstring CmdCommand(const std::wstring& cli, const std::wstring& profile) {
 // Launches `commandLine` with `workingDir` as the working directory. The
 // command line is passed on its own (no lpApplicationName) so the
 // WindowsApps execution alias resolves the way it would from a shell.
-bool Launch(std::wstring commandLine, const std::wstring& workingDir, const wchar_t* host) {
+bool Launch(std::wstring commandLine, const std::wstring& workingDir, const wchar_t* host, DWORD& outPid) {
     STARTUPINFOW si = {sizeof(si)};
     PROCESS_INFORMATION pi = {};
     if (!CreateProcessW(nullptr, &commandLine[0], nullptr, nullptr, FALSE, CREATE_UNICODE_ENVIRONMENT, nullptr,
@@ -132,6 +141,7 @@ bool Launch(std::wstring commandLine, const std::wstring& workingDir, const wcha
                 workingDir.c_str(), GetLastError());
         return false;
     }
+    outPid = pi.dwProcessId;
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
     return true;
@@ -226,7 +236,23 @@ bool OpenAiCliSession(const std::wstring& folder, const wchar_t* reason, const s
         workingDir = EnvVar(L"USERPROFILE");
     }
 
-    std::wstring cmdCommand = CmdCommand(cli, profile);
+    // What the window is titled -- what the taskbar shows, and how the
+    // window is recognized as this launch's (see ai_terminal.h): the account
+    // and the folder's leaf name, with anything cmd would read as syntax
+    // taken out, since the title goes through cmd's own `title` command (see
+    // CmdCommand). A folder or account name may legally contain `&`, `^`,
+    // `%`, `!` or `;`, each of which would otherwise end the command, be
+    // eaten as an escape or be expanded.
+    std::wstring title = ProfileName(profile);
+    if (title.empty()) title = AiCliCommand(type);
+    size_t slash = workingDir.find_last_of(L"\\/");
+    std::wstring leaf = slash == std::wstring::npos ? workingDir : workingDir.substr(slash + 1);
+    if (!leaf.empty()) title += L" - " + leaf;
+    for (wchar_t& c : title) {
+        if (wcschr(L"&|<>^\"%!;", c)) c = L'-';
+    }
+
+    std::wstring cmdCommand = CmdCommand(cli, profile, title);
     std::wstring windowsTerminal;
     bool wantWindowsTerminal = g_config.aiCliTerminal != AiCliTerminal::Cmd;
     bool haveWindowsTerminal = wantWindowsTerminal && FindWindowsTerminal(windowsTerminal);
@@ -245,18 +271,17 @@ bool OpenAiCliSession(const std::wstring& folder, const wchar_t* reason, const s
         haveWindowsTerminal = false;
     }
 
-    std::wstring title = ProfileName(profile);
-    if (title.empty()) title = AiCliCommand(type);
-    size_t slash = workingDir.find_last_of(L"\\/");
-    std::wstring leaf = slash == std::wstring::npos ? workingDir : workingDir.substr(slash + 1);
-    if (!leaf.empty()) title += L" - " + leaf;
-
+    DWORD launchPid = 0;
     bool ok = haveWindowsTerminal
                   ? Launch(L"\"" + windowsTerminal + L"\" --title \"" + title + L"\" -d \"" + workingDir + L"\" \"" +
                                CmdExe() + L"\" " + cmdCommand,
-                           workingDir, L"Windows Terminal")
-                  : Launch(L"\"" + CmdExe() + L"\" " + cmdCommand, workingDir, L"a console window");
+                           workingDir, L"Windows Terminal", launchPid)
+                  : Launch(L"\"" + CmdExe() + L"\" " + cmdCommand, workingDir, L"a console window", launchPid);
     if (!ok) return false;
+    // Give the terminal window a border and a hub item of its own, the same
+    // way a VS Code window launch gets one -- finding the window it ended up
+    // in is ai_terminal.h's job.
+    if (g_config.aiCliTrackTerminals) NoteAiTerminalLaunch(profile, workingDir, title, launchPid);
     Log(L"started the %ls CLI in %ls for %ls as profile [%ls] (%ls)", AiCliCommand(type),
         haveWindowsTerminal ? L"Windows Terminal" : L"a console window", workingDir.c_str(),
         ProfileName(profile).c_str(), reason);

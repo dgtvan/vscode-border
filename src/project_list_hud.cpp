@@ -1788,7 +1788,11 @@ static void ShowItemContextMenu(HWND hud, ProjectListHudState* state, int index,
     if (loading && !profiles.empty()) {
         AppendMenuW(menu, itemFlags, 0, L"Reopen As");
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-    } else if (hasPath || entry.emptyWindow) {
+    } else if ((hasPath || entry.emptyWindow) && !entry.aiTerminal) {
+        // "Reopen As" closes the window and opens its folder again as
+        // another account -- there is no equivalent for a terminal: a CLI
+        // session is started, not reopened, and "Open in AI CLI" below
+        // already starts one as any account without disturbing this one.
         HMENU reopenMenu = CreatePopupMenu();
         for (size_t slot = 0; slot < profiles.size(); slot++) {
             const std::wstring& profile = profiles[slot];
@@ -2888,6 +2892,15 @@ static void DrawFavouriteMarker(UINT32* pixels, int width, int height, const REC
     FillStar(pixels, width, height, cx, cy, kFillRadius, kFillColorPx);
 }
 
+// What an item actually shows: its label, with a terminal prompt in front
+// for a hub-launched AI CLI terminal (see ProjectListHudEntry::aiTerminal).
+// The label itself is left alone -- it keys the item's alias, its drag
+// order and its favourite, and all three belong to the project, which the
+// terminal shares with the VS Code window on the same folder.
+static std::wstring ItemDisplayText(const ProjectListHudEntry& entry) {
+    return entry.aiTerminal ? L"\u276f " + entry.label : entry.label;
+}
+
 // How much further right an entry's label starts, to make room for the
 // profile's icon in front of it (ProjectListHudEntry::profile).
 static int LabelIconsTextShift(const ProjectListHudEntry& entry) {
@@ -2928,7 +2941,8 @@ static void SyncItemTooltip(HWND hud, ProjectListHudState* state, bool afterDela
     HFONT font = CreateHudFont(state->fontSize, FW_SEMIBOLD);
     HFONT oldFont = (HFONT)SelectObject(dc, font);
     SIZE textSz = {0, 0};
-    GetTextExtentPoint32W(dc, entry.label.c_str(), (int)entry.label.size(), &textSz);
+    std::wstring displayText = ItemDisplayText(entry);
+    GetTextExtentPoint32W(dc, displayText.c_str(), (int)displayText.size(), &textSz);
     SelectObject(dc, oldFont);
     DeleteObject(font);
     ReleaseDC(nullptr, dc);
@@ -2955,7 +2969,7 @@ static void SyncItemTooltip(HWND hud, ProjectListHudState* state, bool afterDela
     GetWindowRect(hud, &hudRect);
     RECT itemScreen = {hudRect.left + item.left, hudRect.top + item.top, hudRect.left + item.right,
                        hudRect.top + item.bottom};
-    ShowHudTooltip(state, ProjectListHudState::TooltipItem, entry.label, itemScreen);
+    ShowHudTooltip(state, ProjectListHudState::TooltipItem, displayText, itemScreen);
 }
 
 // Draws one entry's chip (background + label text, alpha-blended by
@@ -3049,7 +3063,7 @@ static void DrawHudItem(HDC screenDC, UINT32* pixels, int width, int height, int
 
     COLORREF tx = labelTextColorAuto ? ContrastTextColor(color) : labelTextColor;
     BlendTextIntoPixels(screenDC, pixels, width, height, item.left + leftTextPad, item.top,
-                        itemWidth - leftTextPad - paddingX, rowHeight, entry.label, font,
+                        itemWidth - leftTextPad - paddingX, rowHeight, ItemDisplayText(entry), font,
                         chipColor, tx, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
     // Claude Code status indicator, top-right corner -- drawn before the
@@ -3644,7 +3658,8 @@ static int MeasureRequiredWidth(const std::vector<ProjectListHudEntry>& entries,
         // would be at the same text width.
         int reserve = kProjectListMeasurePaddingX + (EntryIsFavourite(entry) ? (kFavouriteMarkerLeftPad - 12) : 0) +
                       LabelIconsTextShift(entry);
-        GetTextExtentPoint32W(screenDC, entry.label.c_str(), (int)entry.label.size(), &textSz);
+        std::wstring text = ItemDisplayText(entry);
+        GetTextExtentPoint32W(screenDC, text.c_str(), (int)text.size(), &textSz);
         width = std::max(width, (int)textSz.cx + reserve);
     }
     SelectObject(screenDC, oldFont);

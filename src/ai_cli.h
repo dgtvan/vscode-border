@@ -10,9 +10,13 @@
 // Terminal CLI launches -- the counterpart to vscode_cli.h's window
 // launches. Same assistant accounts (see assistant_profile.h) and the same
 // per-account environment, but started as a command-line session in a
-// terminal instead of as a VS Code window. Nothing here is tracked: a
-// terminal window gets no border, no hub item and no AI status; these
-// functions only start it.
+// terminal instead of as a VS Code window.
+//
+// A launch also records itself with ai_terminal.h (unless
+// `ai_cli_track_terminals` is off), so the terminal window it opens is
+// found and tracked like a VS Code window: its own border, its own hub
+// item, its own AI status. Nothing else here knows about that -- these
+// functions only start the session.
 //
 // Provider-neutral by design: everything specific to one assistant's CLI
 // lives in one table (AiClis() in ai_cli.cpp) keyed by ProfileType, and the
