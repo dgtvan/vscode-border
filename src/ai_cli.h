@@ -49,8 +49,8 @@ const wchar_t* AiCliCommand(ProfileType type);
 bool FindAiCli(ProfileType type, std::wstring& outExePath);
 
 // The configured accounts -- ConfiguredProfileIds() order -- whose provider
-// has a supported CLI, installed or not. This is what the "Start AI CLI" /
-// "Open in AI CLI" menus list; empty means every configured account is on a
+// has a supported CLI, installed or not. This is what the "Start CLI" /
+// "Open in CLI" menus list; empty means every configured account is on a
 // provider with no CLI, so those menus fall back to a single account-less
 // item.
 std::vector<std::wstring> AiCliProfileIds();
