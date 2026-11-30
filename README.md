@@ -211,9 +211,26 @@ adjacent to each other, not independently ordered, and a `(no folder)`
 window keeps its place only while it stays open). An item can be dropped
 anywhere in the list, and a [favourite](#project-list-hud-favourites-and-recent-folders) is
 ordered like any other item -- being one only adds its star, it doesn't
-move it. The order lasts until the app exits and isn't saved -- no project
-is reopened at startup, so there would be nothing for a saved order to
-apply to.
+move it.
+
+The order is saved, in `hub_items.ini` next to `config.ini`, and applies
+again whenever the same projects are open -- including after the app
+restarts, which used to reshuffle the hub into whatever order the windows
+happened to be tracked in. A project closed while others stay open keeps its
+place: it comes back directly after whichever project it used to follow. The
+file keeps the last 100 projects; a `(no folder)` window is never stored,
+since it has no stable name to store it under.
+
+The same file also remembers **which palette colour each project is on**, so
+a project's border and hub item keep their colour across a restart instead
+of being recoloured from a random starting point in the palette each time. A
+project is remembered on the colour it first got; if that colour is already
+taken when its window opens (two projects can only share a colour once the
+palette runs out), that window takes another one for this run and keeps its
+remembered colour for later. Both halves of the file are keyed by the same
+label text as aliases and the drag order, so a project that opens to a
+different label -- a repo on another branch, say -- counts as a different
+project. Delete `hub_items.ini` to start over.
 
 ### Project list HUD item context menu
 
@@ -1187,6 +1204,8 @@ to pick up worktrees created after the app started.
 - `src/recents.*` -- persists/recalls the folders the hub itself launched, which the "+" button's
   **Recent** submenu merges with VS Code's own records (see "Project list HUD favourites and recent
   folders" above).
+- `src/hub_items.*` -- persists/recalls what the hub remembers per project across restarts: its item
+  order and the palette colour each project is on (see "Project list HUD ordering" above).
 - `src/project_note.*` -- persists/recalls the free-text note kept per hub item (see
   [notes](#project-list-hud-notes) above), plus the note popover's remembered size.
 - `src/note_editing.*` -- the editing behaviour added to a note's text box: finding `[ ]`/`[x]`

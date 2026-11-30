@@ -5,6 +5,7 @@
 #include "codex_usage.h"
 #include "favourites.h"
 #include "focus_trace.h"
+#include "hub_items.h"
 #include "label_alias.h"
 #include "layered_rendering.h"
 #include "logger.h"
@@ -172,7 +173,9 @@ struct ProjectListHudState {
     enum DragMode { DragNone, DragMove, DragResizeLeft, DragResizeRight, DragReorder } dragMode = DragNone;
     POINT dragStart = {0, 0};
     RECT dragStartRect = {0, 0, 0, 0};
-    std::vector<std::wstring> manualOrder; // aliasKeys in last-dragged display order, this run only
+    std::vector<std::wstring> manualOrder; // aliasKeys in display order, as last dragged into place or
+                                            // last synced -- loaded from, and saved back to, hub_items.ini
+                                            // (see hub_items.h), so the hub looks the same after a restart
     int pendingDragIndex = -1;   // item index under the cursor at WM_LBUTTONDOWN, before a plain-left-drag
                                   // has moved far enough to commit to DragReorder (vs. a plain click)
     int reorderIndex = -1;       // during DragReorder: dragged entry's current position in state->entries
@@ -2225,6 +2228,7 @@ static void EndReorderDrag(HWND hwnd, ProjectListHudState* state, int mouseX, in
     order.reserve(state->entries.size());
     for (const ProjectListHudEntry& e : state->entries) order.push_back(e.aliasKey);
     state->manualOrder = order;
+    SaveHubItemOrder(order);
     if (state->dragGhost) ShowWindow(state->dragGhost, SW_HIDE);
     RenderProjectListHud(hwnd, state);
     SetCursor(LoadCursorW(nullptr, ProjectListCursorForPoint(state, mouseX, mouseY)));
@@ -2785,6 +2789,10 @@ HWND CreateProjectListHud(HINSTANCE hInstance) {
         0, 0, 1, 1, nullptr, nullptr, hInstance, nullptr);
     if (!hwnd) return nullptr;
     ProjectListHudState* state = new ProjectListHudState();
+    // The order the hub was last in, so the items appear where the user left
+    // them rather than in whatever order their windows happen to be tracked
+    // in on this run (see hub_items.h).
+    state->manualOrder = SavedHubItemOrder();
     SetWindowLongPtrW(hwnd, GWLP_USERDATA, (LONG_PTR)state);
     // Establishes the initial scenarioKey and, if this monitor scenario has
     // a remembered placement, pre-sets manualPosition/manualWidth from it
@@ -3750,6 +3758,15 @@ void UpdateProjectListHud(HWND hud, const std::vector<ProjectListHudEntry>& entr
              [](const ProjectListHudEntry& a, const ProjectListHudEntry& b) { return a.trackSeq < b.trackSeq; });
 
     ApplyManualOrder(settled, state->manualOrder);
+    // Remember where the items ended up, so a restart rebuilds this same
+    // hub: the order the user dragged them into plus wherever the projects
+    // they never dragged were appended. Cheap on the syncs where nothing
+    // moved (see SaveHubItemOrder), which is nearly all of them.
+    std::vector<std::wstring> displayOrder;
+    displayOrder.reserve(settled.size());
+    for (const ProjectListHudEntry& e : settled) displayOrder.push_back(e.aliasKey);
+    SaveHubItemOrder(displayOrder);
+    state->manualOrder = SavedHubItemOrder();
 
     // Keep a favourite's stored label in sync with its live hub item
     // whenever that project is actually open -- otherwise the favourites
