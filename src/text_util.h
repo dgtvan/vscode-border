@@ -15,6 +15,12 @@ std::wstring Utf8ToWide(const std::string& s);
 std::string EscapeTextLine(const std::wstring& w);
 std::wstring UnescapeTextLine(const std::string& s);
 
+// Drops a leading UTF-8 byte-order mark from `content`, if it has one. The
+// app never writes one, but an editor does: saving one of these files from
+// Notepad adds a BOM, which would otherwise become part of the first line's
+// key and make that entry match nothing.
+void StripUtf8Bom(std::string& content);
+
 // Converts a "file:///d%3A/Src/foo" URI -- how VS Code records folders in
 // its own state (workspace.json, storage.json) -- into a native Windows
 // path ("d:\Src\foo"), percent-escapes decoded. Empty for anything that

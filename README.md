@@ -468,23 +468,42 @@ picks one each time.
 
 **Open in New Window as Last** is the shortcut for the usual case: it opens
 the folder as the account it was last opened as, which account that is
-showing as the item's icon. It needs no record of its own -- VS Code already stores which profile each folder was last opened with
+showing as the item's icon. Mostly it needs no record of its own -- VS Code already stores which profile each folder was last opened with
 (`profileAssociations` in `storage.json`, the same association the app reads
 to tell an externally-opened window's account), so it is also right for
-folders opened before the app was running, or by VS Code itself. The item is
-simply absent when that record names nothing usable: a folder VS Code never
-opened, one last opened on the default profile, or one on a VS Code profile
-no configured account claims. Opening the folder from here pins it to that
+folders opened before the app was running, or by VS Code itself. When VS
+Code has no association for the folder, the account this app last launched
+it as answers instead (from `recents.ini`) -- which is the only answer there
+is for a project that has only ever had an [AI CLI
+session](#ai-cli-launches) in it, since VS Code records nothing until a VS
+Code *window* opens the folder. The item is
+absent when neither knows: a folder VS Code never opened and this app never
+launched, one last opened on the default profile, or one on a VS Code
+profile no configured account claims (or one that is [switched
+off](#assistant-profiles)). Opening the folder from here pins it to that
 account's VS Code profile again, as any **Open in New Window As** does. A favourite's alias is keyed by the label its window
 showed when last seen open (for a git repo that includes the branch), so it
 applies again as long as the folder opens to the same label. Favourites are
 stored in `favourites.ini` next to `config.ini`. Favourites are never opened automatically.
 
-The **Recent** submenu lists the last 10 folders VS Code
-opened (stable and Insiders together), most recent first, whether they're
-open right now or a favourite or not; folders that no longer exist are left
-out. It comes from VS Code's own records (`workspaceStorage`), so it also
-covers folders opened before the app was running. Each one has the same
+The **Recent** submenu lists the last 10 folders opened, most recent first,
+whether they're open right now or a favourite or not; folders that no longer
+exist are left out. Two sources are merged into that one list:
+
+- **Folders VS Code opened** (stable and Insiders together), from VS Code's
+  own records (`workspaceStorage`) -- so it also covers folders opened
+  before the app was running, or by VS Code itself.
+- **Folders the hub launched**, from `recents.ini` next to `config.ini` (the
+  last 20, rewritten on every launch, each with the account it was launched
+  as). This is what makes an [AI CLI
+  launch](#ai-cli-launches) count: VS Code only records a folder once a VS
+  Code *window* has it open, so a folder you only ever opened a CLI session
+  in would otherwise never appear here. Both launch paths are recorded the
+  same way, so **Open in AI CLI** and **Open in New Window As** both put
+  their folder at the top of this list.
+
+A folder in both sources appears once, at whichever of the two times is
+newer. Each one has the same
 submenu as a favourite, with **Add to Favourites** when it isn't one yet.
 Its name and alias follow the same label a window with that folder open
 would show -- for a git checkout, the repo and the branch it's on now.
@@ -1165,6 +1184,9 @@ to pick up worktrees created after the app started.
 - `src/label_alias.*` -- persists/recalls user-set label aliases (see "Project list HUD aliases" above).
 - `src/favourites.*` -- persists/recalls the "+" button's favourite projects list (see "Project list HUD
   favourites" above).
+- `src/recents.*` -- persists/recalls the folders the hub itself launched, which the "+" button's
+  **Recent** submenu merges with VS Code's own records (see "Project list HUD favourites and recent
+  folders" above).
 - `src/project_note.*` -- persists/recalls the free-text note kept per hub item (see
   [notes](#project-list-hud-notes) above), plus the note popover's remembered size.
 - `src/note_editing.*` -- the editing behaviour added to a note's text box: finding `[ ]`/`[x]`

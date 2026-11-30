@@ -12,6 +12,7 @@
 #include "note_editing.h"
 #include "note_template.h"
 #include "project_note.h"
+#include "recents.h"
 #include "taskbar_backdrop.h"
 #include "vscode_cli.h"
 #include "window_discovery.h"
@@ -1930,19 +1931,37 @@ void ShowProjectItemMenuForWindow(HWND hud, const ProjectListHudEntry& entry, PO
     ShowItemContextMenu(hud, state, index, entry, screenPt, anchor);
 }
 
+// Which account "Open in New Window as Last" opens `folder` as, and whose
+// icon the item carries: what VS Code has the folder associated with, else
+// the account this app last launched it as (see recents.h). The association
+// is asked first because it is what VS Code will actually use; the launch
+// record answers for a project VS Code has never opened at all, which is
+// every project that has only ever had an AI CLI session in it -- the item
+// used to be missing from those entirely. Empty when neither knows, or when
+// the account either names is no longer configured or is switched off.
+static std::wstring LastAccountForFolder(const std::wstring& folder) {
+    std::wstring last = LastProfileForFolder(folder);
+    if (!last.empty()) return last;
+    last = LastLaunchedProfileForFolder(folder);
+    if (last.empty() || !FindProfile(last) || !ProfileEnabled(last)) return L"";
+    return last;
+}
+
 // Click on the fixed "+" new-window button. First "Start VS Code": with
 // configured assistant accounts (see assistant_profile.h), a submenu lists
 // their names and icons in slot order, with the first account bolded.
 // Without any accounts, a plain item opens a window without an assistant.
 // Then, after a separator, a "Recent" submenu
-// holding the last kRecentFolderCount folders VS Code opened that still
-// exist (see worktree_resolver.h's RecentFolders), most recent first -- open
-// or not, favourite or not -- and, after another separator, a "Favourites"
+// holding the last kRecentFolderCount folders opened that still exist --
+// the ones VS Code recorded and the ones this app launched, merged by
+// recents.h's RecentProjectFolders -- most recent first, open or not,
+// favourite or not -- and, after another separator, a "Favourites"
 // submenu holding the saved favourite projects (see favourites.h) sorted by
 // label. Each project is its own
 // submenu -- hovering its name expands it to "Open in New Window as Last"
 // (the account VS Code has the folder associated with, i.e. the one it was
-// last opened as -- shown as the item's icon; see LastProfileForFolder,
+// last opened as, or that this app last launched it as -- shown as the
+// item's icon; see LastAccountForFolder,
 // absent when the folder names none), "Open in New Window As" (a
 // submenu of every profile it could open as -- see vscode_cli.h's
 // OpenNewVSCodeWindow; on an open folder it just re-activates its window,
@@ -1987,7 +2006,7 @@ static void ShowNewWindowButtonMenu(HWND hud, ProjectListHudState* state, POINT 
     // folder (FolderAliasKey), so an alias set on any of them is the same one.
     std::vector<FavouriteProject> projects = favourites;
     const size_t favouriteCount = projects.size();
-    for (const std::wstring& path : RecentFolders(kRecentFolderCount)) {
+    for (const std::wstring& path : RecentProjectFolders(kRecentFolderCount)) {
         std::wstring aliasKey;
         for (const ProjectListHudEntry& e : state->entries) {
             if (!e.loading && _wcsicmp(e.path.c_str(), path.c_str()) == 0) {
@@ -2050,10 +2069,9 @@ static void ShowNewWindowButtonMenu(HWND hud, ProjectListHudState* state, POINT 
             // last on is the common case, and it saves the hover into the
             // submenu below. Which account that is shows as the item's icon
             // rather than in its text. Left out entirely when there is no
-            // such account -- VS Code records no association for a folder it
-            // never opened or last opened on the default profile, and the
-            // profile it does name may belong to no configured account.
-            const std::wstring last = profiles.empty() ? std::wstring() : LastProfileForFolder(p.path);
+            // such account -- see LastAccountForFolder, which is also what
+            // knows about a project VS Code has never opened.
+            const std::wstring last = profiles.empty() ? std::wstring() : LastAccountForFolder(p.path);
             if (!last.empty()) {
                 AppendMenuW(sub, MF_STRING, kOpenLastBase + (UINT)i, L"Open in New Window as Last");
                 SetProfileMenuIcon(sub, last);
@@ -2156,7 +2174,7 @@ static void ShowNewWindowButtonMenu(HWND hud, ProjectListHudState* state, POINT 
         // association can have moved while the menu was up (another window
         // opened the folder), and what the item promises is the account the
         // folder is on now.
-        std::wstring last = LastProfileForFolder(projects[i].path);
+        std::wstring last = LastAccountForFolder(projects[i].path);
         if (last.empty()) {
             Log(L"%ls: [%ls] -> Open in New Window as Last -- the folder no longer names an account",
                 i < favouriteCount ? L"favourites" : L"recent", projects[i].label.c_str());

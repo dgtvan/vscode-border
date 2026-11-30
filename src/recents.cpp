@@ -1,0 +1,153 @@
+#include "recents.h"
+
+#include "file_util.h"
+#include "logger.h"
+#include "text_util.h"
+#include "worktree_resolver.h"
+
+#include <windows.h>
+
+#include <algorithm>
+#include <cwctype>
+
+namespace {
+
+std::wstring GetRecentsFilePath() {
+    return GetExeDir() + L"\\recents.ini";
+}
+
+std::wstring ToLowerCopy(const std::wstring& s) {
+    std::wstring out = s;
+    std::transform(out.begin(), out.end(), out.begin(), ::towlower);
+    return out;
+}
+
+unsigned long long NowFileTime() {
+    FILETIME ft;
+    GetSystemTimeAsFileTime(&ft);
+    return ((unsigned long long)ft.dwHighDateTime << 32) | ft.dwLowDateTime;
+}
+
+// "<path>=<decimal FILETIME>", optionally followed by a tab and the account
+// it was launched as, per line, newest first -- the same escaped line-based
+// format as favourites.ini, split on the first "=" (see text_util.h); a tab
+// cannot occur in a path or an account id. A line without a usable time, or
+// a duplicate path, is dropped; the next save writes the file back clean.
+std::vector<RecentLaunch> LoadAll() {
+    std::vector<RecentLaunch> result;
+    std::string content = ReadFileBytes(GetRecentsFilePath());
+    StripUtf8Bom(content); // an editor may have added one (see text_util.h)
+
+    size_t pos = 0;
+    while (pos <= content.size()) {
+        size_t eol = content.find('\n', pos);
+        std::string line = content.substr(pos, (eol == std::string::npos ? content.size() : eol) - pos);
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (eol == std::string::npos) pos = content.size() + 1;
+        else pos = eol + 1;
+        if (line.empty() || line[0] == ';' || line[0] == '#') continue;
+
+        size_t eq = line.find('=');
+        if (eq == std::string::npos) continue;
+        std::wstring path = UnescapeTextLine(line.substr(0, eq));
+        std::string timeText = line.substr(eq + 1);
+        std::wstring profile;
+        size_t tab = timeText.find('\t');
+        if (tab != std::string::npos) {
+            profile = UnescapeTextLine(timeText.substr(tab + 1));
+            timeText.erase(tab);
+        }
+        if (path.empty() || timeText.empty()) continue;
+        if (timeText.find_first_not_of("0123456789") != std::string::npos) continue;
+        unsigned long long time = 0;
+        try {
+            time = std::stoull(timeText);
+        } catch (...) {
+            continue; // longer than a FILETIME: not a time this app wrote
+        }
+        if (time == 0) continue;
+
+        std::wstring key = ToLowerCopy(path);
+        if (std::any_of(result.begin(), result.end(),
+                        [&](const RecentLaunch& r) { return ToLowerCopy(r.path) == key; })) {
+            continue;
+        }
+        result.push_back({path, time, profile});
+        if (result.size() >= kMaxRecentLaunches) break;
+    }
+    return result;
+}
+
+void SaveAll(const std::vector<RecentLaunch>& all) {
+    std::string out;
+    for (const RecentLaunch& r : all) {
+        out += EscapeTextLine(r.path) + "=" + std::to_string(r.time);
+        if (!r.profile.empty()) out += "\t" + EscapeTextLine(r.profile);
+        out += "\n";
+    }
+    WriteFileBytes(GetRecentsFilePath(), out);
+}
+
+std::vector<RecentLaunch> g_recents;
+bool g_loaded = false;
+
+void EnsureLoaded() {
+    if (!g_loaded) {
+        g_recents = LoadAll();
+        g_loaded = true;
+    }
+}
+
+} // namespace
+
+std::vector<RecentLaunch> LoadRecentLaunches() {
+    EnsureLoaded();
+    return g_recents;
+}
+
+void RecordRecentLaunch(const std::wstring& folder, const std::wstring& profile) {
+    if (folder.empty()) return;
+    EnsureLoaded();
+
+    std::wstring path = folder;
+    while (path.size() > 3 && (path.back() == L'\\' || path.back() == L'/')) path.pop_back();
+    std::wstring key = ToLowerCopy(path);
+    auto it = std::remove_if(g_recents.begin(), g_recents.end(),
+                             [&](const RecentLaunch& r) { return ToLowerCopy(r.path) == key; });
+    g_recents.erase(it, g_recents.end());
+    g_recents.insert(g_recents.begin(), {path, NowFileTime(), profile});
+    if (g_recents.size() > kMaxRecentLaunches) g_recents.resize(kMaxRecentLaunches);
+    SaveAll(g_recents);
+    LogDiag(L"recents: recorded [%ls] (%zu kept)", path.c_str(), g_recents.size());
+}
+
+std::wstring LastLaunchedProfileForFolder(const std::wstring& folder) {
+    if (folder.empty()) return L"";
+    EnsureLoaded();
+    std::wstring key = ToLowerCopy(folder);
+    while (key.size() > 3 && (key.back() == L'\\' || key.back() == L'/')) key.pop_back();
+    for (const RecentLaunch& r : g_recents) {
+        if (ToLowerCopy(r.path) == key) return r.profile;
+    }
+    return L"";
+}
+
+std::vector<std::wstring> RecentProjectFolders(size_t max) {
+    std::vector<RecentFolder> merged = RecentFolders(max);
+    for (const RecentLaunch& launch : LoadRecentLaunches()) merged.push_back({launch.path, launch.time});
+    std::stable_sort(merged.begin(), merged.end(),
+                     [](const RecentFolder& a, const RecentFolder& b) { return a.time > b.time; });
+
+    std::vector<std::wstring> result;
+    for (const RecentFolder& folder : merged) {
+        if (result.size() >= max) break;
+        if (std::any_of(result.begin(), result.end(),
+                        [&](const std::wstring& kept) { return _wcsicmp(kept.c_str(), folder.path.c_str()) == 0; })) {
+            continue;
+        }
+        DWORD attrs = GetFileAttributesW(folder.path.c_str());
+        if (attrs == INVALID_FILE_ATTRIBUTES || !(attrs & FILE_ATTRIBUTE_DIRECTORY)) continue;
+        result.push_back(folder.path);
+    }
+    return result;
+}

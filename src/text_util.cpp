@@ -49,6 +49,13 @@ std::wstring UnescapeTextLine(const std::string& s) {
     return Utf8ToWide(out);
 }
 
+void StripUtf8Bom(std::string& content) {
+    if (content.size() >= 3 && (unsigned char)content[0] == 0xEF && (unsigned char)content[1] == 0xBB &&
+        (unsigned char)content[2] == 0xBF) {
+        content.erase(0, 3);
+    }
+}
+
 std::wstring FileUriToPath(const std::string& uri) {
     const std::string prefix = "file:///";
     if (uri.compare(0, prefix.size(), prefix) != 0) return L"";
