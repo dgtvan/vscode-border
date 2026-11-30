@@ -460,8 +460,9 @@ launches](#ai-cli-launches). Below them, past a divider, is
 **Recent** (see below), then past another divider a
 **Favourites** submenu: your saved favourite projects/folders
 sorted by name, one submenu per favourite -- hover a favourite's name to expand it to
-**Open in New Window as Last** (one click, straight onto the account the
-folder was last opened as, shown as the item's icon -- see below), **Open in
+**Open in New Window as Last** / **Open in AI CLI as Last** (one click,
+straight back to how the folder was open last -- a window or a CLI session,
+on the account shown as the item's icon; see below), **Open in
 New Window As** (a submenu of the assistant profiles to open it as;
 on an open folder it just brings its window forward, whatever profile that
 runs), **Open in AI CLI** (a terminal CLI session in that folder -- see
@@ -483,22 +484,37 @@ whatever [assistant profile](#assistant-profiles) its window runs: the star show
 for it in any profile, and it stores no profile -- **Open in New Window As**
 picks one each time.
 
-**Open in New Window as Last** is the shortcut for the usual case: it opens
-the folder as the account it was last opened as, which account that is
-showing as the item's icon. Mostly it needs no record of its own -- VS Code already stores which profile each folder was last opened with
-(`profileAssociations` in `storage.json`, the same association the app reads
-to tell an externally-opened window's account), so it is also right for
-folders opened before the app was running, or by VS Code itself. When VS
-Code has no association for the folder, the account this app last launched
-it as answers instead (from `recents.ini`) -- which is the only answer there
-is for a project that has only ever had an [AI CLI
-session](#ai-cli-launches) in it, since VS Code records nothing until a VS
-Code *window* opens the folder. The item is
-absent when neither knows: a folder VS Code never opened and this app never
-launched, one last opened on the default profile, or one on a VS Code
-profile no configured account claims (or one that is [switched
-off](#assistant-profiles)). Opening the folder from here pins it to that
-account's VS Code profile again, as any **Open in New Window As** does. A favourite's alias is keyed by the label its window
+**...as Last** is the shortcut for the usual case: one click puts the
+project back the way it was open last -- the same account, and the same one
+of the two ways the hub can open it. The account shows as the item's icon,
+and the item's text says which way it opens: **Open in New Window as Last**
+for a VS Code window, **Open in AI CLI as Last** for a terminal [CLI
+session](#ai-cli-launches).
+
+Two records answer that, each for the half it knows:
+
+- **Whether it was a CLI session**, and the account it ran as, can only come
+  from this app's own launch record (`recents.ini`), since VS Code knows
+  nothing about a CLI session. So when the app's last launch in that folder
+  was a CLI session, that is what the item offers.
+- **Otherwise it is a window**, and the account comes from VS Code's own
+  `profileAssociations` (in `storage.json`, the same association the app
+  reads to tell an externally-opened window's account), because that is the
+  account a window will actually open with. That is also why the item is
+  right for folders opened before the app was running, or by VS Code itself.
+  Where VS Code has no association at all -- which is every folder that has
+  only ever had a CLI session in it, since VS Code records nothing until a
+  VS Code *window* opens a folder -- the app's launch record answers for the
+  account too.
+
+The item is absent when neither knows: a folder VS Code never opened and
+this app never launched, one last opened on the default profile, or one on a
+VS Code profile no configured account claims (or one that is [switched
+off](#assistant-profiles)). A window opened from here pins the folder to
+that account's VS Code profile again, as any **Open in New Window As** does.
+Only launches the hub itself made are in `recents.ini`, so a project you
+last opened by hand -- from VS Code's own Recent list, or a shortcut --
+offers a window, which is what VS Code's association then says. A favourite's alias is keyed by the label its window
 showed when last seen open (for a git repo that includes the branch), so it
 applies again as long as the folder opens to the same label. Favourites are
 stored in `favourites.ini` next to `config.ini`. Favourites are never opened automatically.
@@ -512,7 +528,7 @@ exist are left out. Two sources are merged into that one list:
   before the app was running, or by VS Code itself.
 - **Folders the hub launched**, from `recents.ini` next to `config.ini` (the
   last 20, rewritten on every launch, each with the account it was launched
-  as). This is what makes an [AI CLI
+  as and whether it was a window or a CLI session). This is what makes an [AI CLI
   launch](#ai-cli-launches) count: VS Code only records a folder once a VS
   Code *window* has it open, so a folder you only ever opened a CLI session
   in would otherwise never appear here. Both launch paths are recorded the

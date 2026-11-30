@@ -919,10 +919,14 @@ void RecentLaunchTests() {
     // comment, a line with no time, a time that isn't one, a zero time, and
     // one too long to be a FILETIME -- behind the byte-order mark an editor
     // adds, which must not end up part of the first line's path. Paths are in the app's own escaped form
-    // (see text_util.h's EscapeTextLine).
+    // (see text_util.h's EscapeTextLine). The two lines with a tail are also
+    // the only place the account and kind fields are ever parsed: the store
+    // reads the file once and answers from memory afterwards.
     Check(WriteFileBytes(GetExeDir() + L"\\recents.ini",
                          "\xEF\xBB\xBF; a comment\n"
                          "D:\\\\Work\\\\kept=132000000000000000\n"
+                         "D:\\\\Work\\\\cli-by-hand=132000000000000001\tcodex:C:\\\\accounts\\\\van3\tcli\n"
+                         "D:\\\\Work\\\\window-by-hand=132000000000000002\tclaude:C:\\\\accounts\\\\van1\n"
                          "no-time-here\n"
                          "D:\\\\Work\\\\bad=later\n"
                          "D:\\\\Work\\\\zero=0\n"
@@ -930,19 +934,29 @@ void RecentLaunchTests() {
           "a recents.ini can be put in place by hand, byte-order mark and all");
 
     std::vector<RecentLaunch> back = LoadRecentLaunches();
-    Check(back.size() == 1 && back[0].path == L"D:\\Work\\kept", "only the usable line is read back");
-    Check(back.size() == 1 && back[0].time == 132000000000000000ULL, "a recorded launch carries the time it happened");
+    Check(back.size() == 3, "only the usable lines are read back");
+    Check(back.size() == 3 && back[0].path == L"D:\\Work\\kept", "a recorded launch reads back its path");
+    Check(back.size() == 3 && back[0].time == 132000000000000000ULL,
+          "a recorded launch carries the time it happened");
+    Check(back.size() == 3 && back[0].profile.empty() && back[0].kind == LaunchKind::VSCodeWindow,
+          "a line with no tail is a window launch on no account, as every line of an older file is");
+    Check(back.size() == 3 && back[1].profile == L"codex:C:\\accounts\\van3" &&
+              back[1].kind == LaunchKind::AiCliSession,
+          "a line whose second field is cli is a CLI session, account and all");
+    Check(back.size() == 3 && back[2].profile == L"claude:C:\\accounts\\van1" &&
+              back[2].kind == LaunchKind::VSCodeWindow,
+          "a line with an account but no kind is a window launch");
 
     RecordRecentLaunch(L"");
-    Check(LoadRecentLaunches().size() == 1, "a launch with no folder records nothing");
+    Check(LoadRecentLaunches().size() == 3, "a launch with no folder records nothing");
 
     RecordRecentLaunch(L"D:\\Work\\example-service");
     back = LoadRecentLaunches();
-    Check(back.size() == 2 && back[0].path == L"D:\\Work\\example-service",
+    Check(back.size() == 4 && back[0].path == L"D:\\Work\\example-service",
           "a launched folder is recorded, newest first");
-    Check(back.size() == 2 && back[1].path == L"D:\\Work\\kept",
+    Check(back.size() == 4 && back[1].path == L"D:\\Work\\kept",
           "an entry already in the file keeps its place behind a new launch");
-    Check(back.size() == 2 && back[0].time > back[1].time, "entries are ordered by their times");
+    Check(back.size() == 4 && back[0].time > back[1].time, "entries are ordered by their times");
     Check(ReadFileBytes(GetExeDir() + L"\\recents.ini").find("example-service") != std::string::npos,
           "the launch reaches recents.ini itself");
 
@@ -951,39 +965,57 @@ void RecentLaunchTests() {
     RecordRecentLaunch(L"D:\\Work\\example-web");
     RecordRecentLaunch(L"D:\\Work\\example-service");
     back = LoadRecentLaunches();
-    Check(back.size() == 3, "relaunching a recorded folder does not add a second entry");
-    Check(back.size() == 3 && back[0].path == L"D:\\Work\\example-service",
+    Check(back.size() == 5, "relaunching a recorded folder does not add a second entry");
+    Check(back.size() == 5 && back[0].path == L"D:\\Work\\example-service",
           "relaunching a recorded folder moves it back to the front");
 
     RecordRecentLaunch(L"d:\\work\\EXAMPLE-SERVICE\\");
     back = LoadRecentLaunches();
-    Check(back.size() == 3, "the same folder in different case and with a trailing slash is one entry");
-    Check(back.size() == 3 && back[0].path == L"d:\\work\\EXAMPLE-SERVICE",
+    Check(back.size() == 5, "the same folder in different case and with a trailing slash is one entry");
+    Check(back.size() == 5 && back[0].path == L"d:\\work\\EXAMPLE-SERVICE",
           "a relaunch takes the spelling it was launched with, trailing separator trimmed");
 
     // A path with a "=" in it must not be cut at the delimiter.
     const std::wstring awkward = L"D:\\Work\\a=b\\c  d";
     RecordRecentLaunch(awkward);
     back = LoadRecentLaunches();
-    Check(back.size() == 4 && back[0].path == awkward, "a path containing '=' round-trips through recents.ini");
+    Check(back.size() == 6 && back[0].path == awkward, "a path containing '=' round-trips through recents.ini");
 
-    // The account a launch ran as: what lets "Open in New Window as Last"
-    // offer a project VS Code has never opened (see recents.h).
-    Check(LastLaunchedProfileForFolder(L"D:\\Work\\example-service").empty(),
-          "a launch recorded without an account remembers none");
+    // The account a launch ran as, and which of the app's two ways opened
+    // it: together they are what the HUD's "as Last" item puts a project
+    // back as (see recents.h).
+    RecentLaunch last;
+    Check(LastLaunchForFolder(L"D:\\Work\\example-service", last) && last.profile.empty() &&
+              last.kind == LaunchKind::VSCodeWindow,
+          "a launch recorded with neither an account nor a kind is a window launch on no account");
     RecordRecentLaunch(L"D:\\Work\\example-service", L"claude:C:\\accounts\\van1");
-    Check(LastLaunchedProfileForFolder(L"D:\\Work\\example-service") == L"claude:C:\\accounts\\van1",
+    Check(LastLaunchForFolder(L"D:\\Work\\example-service", last) && last.profile == L"claude:C:\\accounts\\van1",
           "the account a folder was launched as reads back");
-    Check(LastLaunchedProfileForFolder(L"d:\\work\\EXAMPLE-SERVICE\\") == L"claude:C:\\accounts\\van1",
+    Check(LastLaunchForFolder(L"d:\\work\\EXAMPLE-SERVICE\\", last) && last.profile == L"claude:C:\\accounts\\van1",
           "the account is found whatever the case and trailing separator");
-    Check(LastLaunchedProfileForFolder(L"D:\\Work\\never-launched").empty(),
-          "a folder never launched remembers no account");
-    Check(ReadFileBytes(GetExeDir() + L"\\recents.ini").find("\taccounts") != std::string::npos ||
-              ReadFileBytes(GetExeDir() + L"\\recents.ini").find("\tclaude") != std::string::npos,
+    Check(!LastLaunchForFolder(L"D:\\Work\never-launched", last), "a folder never launched remembers nothing");
+    Check(ReadFileBytes(GetExeDir() + L"\\recents.ini").find("\tclaude") != std::string::npos,
           "the account reaches recents.ini after a tab");
+
+    // A CLI session has to read back as one: this store is the only record
+    // that a project was ever opened that way, so losing the kind would turn
+    // every reopen into a window.
+    RecordRecentLaunch(L"D:\\Work\\example-service", L"codex:C:\\accounts\\van3", LaunchKind::AiCliSession);
+    Check(LastLaunchForFolder(L"D:\\Work\\example-service", last) && last.kind == LaunchKind::AiCliSession &&
+              last.profile == L"codex:C:\\accounts\\van3",
+          "a CLI session reads back as a CLI session, on the account it ran as");
+    Check(ReadFileBytes(GetExeDir() + L"\\recents.ini").find("\tcli\n") != std::string::npos,
+          "the kind reaches recents.ini after the account's own tab");
     RecordRecentLaunch(L"D:\\Work\\example-service");
-    Check(LastLaunchedProfileForFolder(L"D:\\Work\\example-service").empty(),
-          "relaunching without an account clears the one remembered");
+    Check(LastLaunchForFolder(L"D:\\Work\\example-service", last) && last.kind == LaunchKind::VSCodeWindow &&
+              last.profile.empty(),
+          "opening that folder as a window again clears both the account and the CLI kind");
+    // A CLI session started on no account at all still has to read back as a
+    // CLI session: the empty account field must not swallow the kind.
+    RecordRecentLaunch(L"D:\\Work\\example-web", L"", LaunchKind::AiCliSession);
+    Check(LastLaunchForFolder(L"D:\\Work\\example-web", last) && last.kind == LaunchKind::AiCliSession &&
+              last.profile.empty(),
+          "a CLI session with no account keeps its kind");
 
     for (int i = 0; i < (int)kMaxRecentLaunches; i++) {
         RecordRecentLaunch(L"D:\\Work\\filler-" + std::to_wstring(i));
