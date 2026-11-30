@@ -30,12 +30,21 @@ std::wstring ResolveMainRepoName(const std::wstring& repoName);
 // as a single folder path).
 std::wstring ResolveFolderPath(const std::wstring& name, const std::wstring& repoName);
 
+// One folder VS Code has recorded, and when it last used it.
+struct RecentFolder {
+    std::wstring path;
+    unsigned long long time = 0; // FILETIME ticks, as LastUsedTime in the definition reads them --
+                                 // comparable with the launch times in recents.h, so the HUD can
+                                 // merge the two lists into one Recent submenu
+};
+
 // Up to `max` folders VS Code has recorded in workspaceStorage that still
 // exist, most recently used first (by when VS Code last wrote each one's
 // storage -- see LastUsedTime in the definition), one per folder across
 // stable and Insiders. Scans from disk on every call, so it's current
-// whenever a menu asks.
-std::vector<std::wstring> RecentFolders(size_t max);
+// whenever a menu asks. Covers only folders a VS Code *window* has had
+// open; folders this app opened are recents.h's job.
+std::vector<RecentFolder> RecentFolders(size_t max);
 
 // The alias key a window with `folder` open would get (see tracking.cpp's
 // ApplyLabelForTitle), worked out without a window: "<repo> - <branch>" from

@@ -305,7 +305,7 @@ std::wstring ResolveFolderPath(const std::wstring& name, const std::wstring& rep
     return best->path;
 }
 
-std::vector<std::wstring> RecentFolders(size_t max) {
+std::vector<RecentFolder> RecentFolders(size_t max) {
     std::vector<std::pair<ULONGLONG, FolderCandidate>> found;
     for (const std::wstring& userDir : VSCodeUserDirs()) {
         ForEachStorageDir(userDir, [&](const std::wstring& storageDir) {
@@ -319,7 +319,7 @@ std::vector<std::wstring> RecentFolders(size_t max) {
     std::stable_sort(found.begin(), found.end(),
                      [](const auto& a, const auto& b) { return a.first > b.first; });
 
-    std::vector<std::wstring> result;
+    std::vector<RecentFolder> result;
     std::vector<std::wstring> seen; // lowercased, alongside `result`
     for (const auto& f : found) {
         if (result.size() >= max) break;
@@ -327,7 +327,7 @@ std::vector<std::wstring> RecentFolders(size_t max) {
         if (std::find(seen.begin(), seen.end(), key) != seen.end()) continue;
         if (!IsExistingDirectory(f.second.path)) continue;
         seen.push_back(key);
-        result.push_back(f.second.path);
+        result.push_back({f.second.path, f.first});
     }
     return result;
 }

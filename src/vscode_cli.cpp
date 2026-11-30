@@ -4,6 +4,7 @@
 #include "dpi_util.h"
 #include "focus_trace.h"
 #include "logger.h"
+#include "recents.h"
 #include "vscode_installs.h"
 
 
@@ -138,6 +139,11 @@ bool OpenNewVSCodeWindow(HWND runningWindow, const std::wstring& folder, const w
     NoteWindowLaunchRequest(reason, 1);
     ULONGLONG request = NoteProfileLaunch(folder, profile);
     if (!RunVSCodeCli(cmdPath, args, profile)) { CancelProfileLaunch(request); return false; }
+    // Every launch the app makes counts towards the HUD's Recent submenu, so
+    // a window launch and a CLI launch (see ai_cli.h) reach it the same way
+    // -- VS Code's own records only ever cover the first (see recents.h). An
+    // empty window opens no project, so there is nothing to record.
+    RecordRecentLaunch(folder, profile);
     Log(L"opened a new VS Code window%ls%ls as profile [%ls] (%ls)", folder.empty() ? L"" : L" for ",
         folder.c_str(), ProfileName(profile).c_str(), reason);
     return true;

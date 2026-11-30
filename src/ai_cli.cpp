@@ -3,6 +3,7 @@
 #include "ai_terminal.h"
 #include "assistant_profile.h"
 #include "logger.h"
+#include "recents.h"
 
 #include <cwchar>
 
@@ -282,6 +283,12 @@ bool OpenAiCliSession(const std::wstring& folder, const wchar_t* reason, const s
     // way a VS Code window launch gets one -- finding the window it ended up
     // in is ai_terminal.h's job.
     if (g_config.aiCliTrackTerminals) NoteAiTerminalLaunch(profile, workingDir, title, launchPid);
+    // The session's folder counts towards the HUD's Recent submenu, the same
+    // as a window launch does (see recents.h) -- this is the only way such a
+    // folder ever reaches Recent, since VS Code records nothing for it. Only
+    // when the launch asked for a folder: the user-profile fallback above is
+    // the terminal's equivalent of an empty window, not a project.
+    if (!folder.empty() && workingDir == folder) RecordRecentLaunch(workingDir, profile);
     Log(L"started the %ls CLI in %ls for %ls as profile [%ls] (%ls)", AiCliCommand(type),
         haveWindowsTerminal ? L"Windows Terminal" : L"a console window", workingDir.c_str(),
         ProfileName(profile).c_str(), reason);

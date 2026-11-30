@@ -4,6 +4,7 @@
 #include "note_editing.h"
 #include "note_template.h"
 #include "project_note.h"
+#include "recents.h"
 #include "profile_config.h"
 #include "usage_rings.h"
 #include "vscode_cli.h"
@@ -908,6 +909,132 @@ void NoteTemplateTests() {
     Check(SaveNoteTemplates({}), "clearing every template saves");
     Check(LoadNoteTemplates().empty(), "an empty set reads back empty");
 }
+// Launched-folder recents (see recents.h). Same throwaway directory as
+// ProjectNoteTests, so recents.ini here is the test's own file. The store
+// reads the file once, on its first call, so the hand-written file below has
+// to be in place before anything else here touches it.
+void RecentLaunchTests() {
+    // What a file written by hand, or by another version, must survive: a
+    // comment, a line with no time, a time that isn't one, a zero time, and
+    // one too long to be a FILETIME -- behind the byte-order mark an editor
+    // adds, which must not end up part of the first line's path. Paths are in the app's own escaped form
+    // (see text_util.h's EscapeTextLine).
+    Check(WriteFileBytes(GetExeDir() + L"\\recents.ini",
+                         "\xEF\xBB\xBF; a comment\n"
+                         "D:\\\\Work\\\\kept=132000000000000000\n"
+                         "no-time-here\n"
+                         "D:\\\\Work\\\\bad=later\n"
+                         "D:\\\\Work\\\\zero=0\n"
+                         "D:\\\\Work\\\\huge=99999999999999999999999\n"),
+          "a recents.ini can be put in place by hand, byte-order mark and all");
+
+    std::vector<RecentLaunch> back = LoadRecentLaunches();
+    Check(back.size() == 1 && back[0].path == L"D:\\Work\\kept", "only the usable line is read back");
+    Check(back.size() == 1 && back[0].time == 132000000000000000ULL, "a recorded launch carries the time it happened");
+
+    RecordRecentLaunch(L"");
+    Check(LoadRecentLaunches().size() == 1, "a launch with no folder records nothing");
+
+    RecordRecentLaunch(L"D:\\Work\\example-service");
+    back = LoadRecentLaunches();
+    Check(back.size() == 2 && back[0].path == L"D:\\Work\\example-service",
+          "a launched folder is recorded, newest first");
+    Check(back.size() == 2 && back[1].path == L"D:\\Work\\kept",
+          "an entry already in the file keeps its place behind a new launch");
+    Check(back.size() == 2 && back[0].time > back[1].time, "entries are ordered by their times");
+    Check(ReadFileBytes(GetExeDir() + L"\\recents.ini").find("example-service") != std::string::npos,
+          "the launch reaches recents.ini itself");
+
+    // The menu takes the list in order, so the newest launch has to be first
+    // whether or not it was seen before.
+    RecordRecentLaunch(L"D:\\Work\\example-web");
+    RecordRecentLaunch(L"D:\\Work\\example-service");
+    back = LoadRecentLaunches();
+    Check(back.size() == 3, "relaunching a recorded folder does not add a second entry");
+    Check(back.size() == 3 && back[0].path == L"D:\\Work\\example-service",
+          "relaunching a recorded folder moves it back to the front");
+
+    RecordRecentLaunch(L"d:\\work\\EXAMPLE-SERVICE\\");
+    back = LoadRecentLaunches();
+    Check(back.size() == 3, "the same folder in different case and with a trailing slash is one entry");
+    Check(back.size() == 3 && back[0].path == L"d:\\work\\EXAMPLE-SERVICE",
+          "a relaunch takes the spelling it was launched with, trailing separator trimmed");
+
+    // A path with a "=" in it must not be cut at the delimiter.
+    const std::wstring awkward = L"D:\\Work\\a=b\\c  d";
+    RecordRecentLaunch(awkward);
+    back = LoadRecentLaunches();
+    Check(back.size() == 4 && back[0].path == awkward, "a path containing '=' round-trips through recents.ini");
+
+    // The account a launch ran as: what lets "Open in New Window as Last"
+    // offer a project VS Code has never opened (see recents.h).
+    Check(LastLaunchedProfileForFolder(L"D:\\Work\\example-service").empty(),
+          "a launch recorded without an account remembers none");
+    RecordRecentLaunch(L"D:\\Work\\example-service", L"claude:C:\\accounts\\van1");
+    Check(LastLaunchedProfileForFolder(L"D:\\Work\\example-service") == L"claude:C:\\accounts\\van1",
+          "the account a folder was launched as reads back");
+    Check(LastLaunchedProfileForFolder(L"d:\\work\\EXAMPLE-SERVICE\\") == L"claude:C:\\accounts\\van1",
+          "the account is found whatever the case and trailing separator");
+    Check(LastLaunchedProfileForFolder(L"D:\\Work\\never-launched").empty(),
+          "a folder never launched remembers no account");
+    Check(ReadFileBytes(GetExeDir() + L"\\recents.ini").find("\taccounts") != std::string::npos ||
+              ReadFileBytes(GetExeDir() + L"\\recents.ini").find("\tclaude") != std::string::npos,
+          "the account reaches recents.ini after a tab");
+    RecordRecentLaunch(L"D:\\Work\\example-service");
+    Check(LastLaunchedProfileForFolder(L"D:\\Work\\example-service").empty(),
+          "relaunching without an account clears the one remembered");
+
+    for (int i = 0; i < (int)kMaxRecentLaunches; i++) {
+        RecordRecentLaunch(L"D:\\Work\\filler-" + std::to_wstring(i));
+    }
+    back = LoadRecentLaunches();
+    Check(back.size() == kMaxRecentLaunches, "the store keeps at most kMaxRecentLaunches entries");
+    Check(back.size() == kMaxRecentLaunches &&
+              back[0].path == L"D:\\Work\\filler-" + std::to_wstring(kMaxRecentLaunches - 1),
+          "the newest launch is kept and the oldest entries are the ones dropped");
+    Check(std::none_of(back.begin(), back.end(),
+                       [](const RecentLaunch& r) { return r.path == L"D:\\Work\\kept"; }),
+          "a folder pushed out of the store is gone from it");
+}
+
+// The merged list the Recent submenu takes (see recents.h's
+// RecentProjectFolders). What it reads of VS Code's own records depends on
+// the machine, so what is checked here is what has to hold whatever they
+// say.
+void RecentProjectFolderTests() {
+    // A folder launched just now is newer than anything VS Code recorded
+    // before, so it has to come first -- which is the whole point of the
+    // store: a folder VS Code has never opened still reaches the menu.
+    const std::wstring here = GetExeDir();
+    RecordRecentLaunch(here);
+    std::vector<std::wstring> merged = RecentProjectFolders(10);
+    Check(!merged.empty() && _wcsicmp(merged[0].c_str(), here.c_str()) == 0,
+          "the folder launched most recently heads the merged list");
+    Check(merged.size() <= 10, "the merged list is capped at the count asked for");
+    Check(RecentProjectFolders(1).size() == 1, "a cap of one returns one folder");
+
+    for (const std::wstring& path : merged) {
+        DWORD attrs = GetFileAttributesW(path.c_str());
+        Check(attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY),
+              "every folder in the merged list still exists");
+        int seen = 0;
+        for (const std::wstring& other : merged) {
+            if (_wcsicmp(path.c_str(), other.c_str()) == 0) seen++;
+        }
+        Check(seen == 1, "no folder appears in the merged list twice");
+    }
+
+    // A folder the store has but that is gone from disk must not reach the
+    // menu, while staying in the store itself.
+    const std::wstring gone = here + L"\\no-such-folder";
+    RecordRecentLaunch(gone);
+    merged = RecentProjectFolders(10);
+    Check(std::none_of(merged.begin(), merged.end(),
+                       [&](const std::wstring& p) { return _wcsicmp(p.c_str(), gone.c_str()) == 0; }),
+          "a recorded folder that no longer exists is left out of the merged list");
+    std::vector<RecentLaunch> stored = LoadRecentLaunches();
+    Check(!stored.empty() && stored[0].path == gone, "a folder that no longer exists stays in the store");
+}
 } // namespace
 
 int wmain(int argc, wchar_t** argv) {
@@ -929,6 +1056,8 @@ int wmain(int argc, wchar_t** argv) {
     ProjectNoteTests();
     NoteChecklistTests();
     NoteTemplateTests();
+    RecentLaunchTests();
+    RecentProjectFolderTests();
     auto icon = RenderProfileIcon(L"Example", L"", kProfileIconSize);
     Check(icon.size() == kProfileIconSize * kProfileIconSize &&
           std::any_of(icon.begin(), icon.end(), [](UINT32 pixel) { return pixel != 0; }), "shared profile badge rendering");
