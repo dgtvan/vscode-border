@@ -1,7 +1,8 @@
 #include "tracking.h"
 
-#include "assistant_profile.h"
 #include "ai_provider.h"
+#include "ai_terminal.h"
+#include "assistant_profile.h"
 #include "claude_usage.h"
 #include "codex_usage.h"
 #include "usage_rings.h"
@@ -103,6 +104,14 @@ struct TrackedWindow {
                                           // folder at all -- false only for a bare "File > New Window"
                                           // with nothing open, which will never gain one -- see
                                           // IsWindowLoading
+    // A terminal the hub launched an AI CLI session in (see ai_terminal.h)
+    // rather than a VS Code window. Everything a VS Code window reads out
+    // of its own title -- repo, branch, folder, which assistant account it
+    // runs -- is instead known from the launch itself and never re-derived,
+    // so the CLI retitling its terminal (Claude Code shows its current task
+    // there) can't move the item's label, alias or place in the hub.
+    bool aiTerminal = false;
+    std::wstring aiTerminalFolder; // absolute working directory of that session, empty for a VS Code window
     // CheckOverlayPlacement state: the monitor (and its scale) and monitor
     // layout the window's placement was last logged for, and how many
     // rescans in a row have found the border misplaced around an unmoved
@@ -269,9 +278,15 @@ static ClaudeStatus ComputeAiStatus(const TrackedWindow& tw, const std::vector<A
         wantProvider = profile->type == ProfileType::Claude ? "claude" : "codex";
     }
 
+    // A hub-launched terminal knows its own absolute working directory from
+    // the launch, so it needs no workspaceStorage lookup to match sessions
+    // by folder -- and would get nothing from one, since VS Code has never
+    // recorded a folder it didn't open.
     std::wstring folderPath;
-    bool noFolderWindow = !tw.hasFolderOrRepoInTitle;
-    if (!noFolderWindow) {
+    bool noFolderWindow = !tw.aiTerminal && !tw.hasFolderOrRepoInTitle;
+    if (tw.aiTerminal) {
+        folderPath = tw.aiTerminalFolder;
+    } else if (!noFolderWindow) {
         if (tw.folderName.empty()) return ClaudeStatus::None;
         folderPath = ResolveFolderPath(tw.folderName, tw.repoName);
     }
@@ -321,7 +336,9 @@ static ProjectListHudEntry MakeHudEntry(HWND hwnd, const TrackedWindow& tw,
     entry.label = tw.label;
     entry.rawLabel = tw.rawLabel;
     entry.aliasKey = tw.aliasKey;
-    entry.path = tw.folderName.empty() ? L"" : ResolveFolderPath(tw.folderName, tw.repoName);
+    entry.path = tw.aiTerminal ? tw.aiTerminalFolder
+                               : (tw.folderName.empty() ? L"" : ResolveFolderPath(tw.folderName, tw.repoName));
+    entry.aiTerminal = tw.aiTerminal;
     entry.color = g_config.palette[tw.colorIndex % g_config.palette.size()];
     entry.claudeStatus = ComputeAiStatus(tw, aiSessions);
     entry.profile = tw.profile;
@@ -546,6 +563,10 @@ static int PeekNextColorIndex() {
 // settling, say -- the profile already worked out stands, so the window's
 // icon and favourite don't flicker.
 static void UpdateWindowProfile(HWND target, TrackedWindow& tw) {
+    // A hub-launched terminal was started as a known account -- there is
+    // nothing to detect, and ProfileOfWindow has no notion of a window that
+    // isn't VS Code's.
+    if (tw.aiTerminal) return;
     std::wstring profile;
     std::wstring path = tw.folderName.empty() ? L"" : ResolveFolderPath(tw.folderName, tw.repoName);
     if (!ProfileOfWindow(target, path, tw.folderName, profile)) return;
@@ -691,6 +712,31 @@ static void UpdateForegroundPollTimer() {
     }
 }
 
+// Label fields for a terminal the hub launched an AI CLI session in. There
+// is no title to parse: the folder came from the launch, so the label is
+// worked out from the folder itself -- the same "repo - branch" a VS Code
+// window on that folder would show (see worktree_resolver.h's
+// FolderAliasKey), which is also what keys its alias and its place in the
+// hub order. Sharing that key with the window on the same folder is
+// deliberate: an alias belongs to the project, so renaming it renames both,
+// and the hub keeps the two items next to each other.
+static void ApplyLabelForAiTerminal(TrackedWindow& tw, const AiTerminalSession& session) {
+    tw.aiTerminal = true;
+    tw.aiTerminalFolder = session.folder;
+    tw.folderName = LastPathSegment(session.folder);
+    tw.rawLabel = FolderAliasKey(session.folder);
+    if (tw.rawLabel.empty()) tw.rawLabel = tw.folderName;
+    if (tw.rawLabel.empty()) tw.rawLabel = L"(no folder)";
+    tw.aliasKey = tw.rawLabel;
+    tw.label = ResolveAlias(tw.aliasKey, tw.rawLabel);
+    // Nothing about this item is still settling, so it is never drawn as
+    // loading, and it is not an empty window either.
+    tw.hasRepoInTitle = true;
+    tw.hasFolderOrRepoInTitle = true;
+    tw.profile = session.profile;
+    tw.profileKnown = true;
+}
+
 static void TrackWindow(HWND hwnd) {
     if (g_tracked.find(hwnd) != g_tracked.end()) return;
 
@@ -698,10 +744,22 @@ static void TrackWindow(HWND hwnd) {
     // first -- this rejects nearly every window on the desktop instantly.
     // Only genuine candidates pay for OpenProcess + QueryFullProcessImageName,
     // which is the one call in this path that's an actual kernel round-trip.
-    if (!IsCandidateTopLevelWindow(hwnd)) return;
+    CandidateWindowKind kind = CandidateWindowKindOf(hwnd);
+    if (kind == CandidateWindowKind::None) return;
 
-    std::wstring exeName;
-    if (!GetProcessImageName(hwnd, exeName) || !IsVSCodeExe(exeName)) return;
+    // A terminal window is tracked only when it is one the hub launched an
+    // AI CLI session in (see ai_terminal.h) -- every other terminal on the
+    // desktop stops here.
+    AiTerminalSession session;
+    bool isAiTerminal = false;
+    if (kind == CandidateWindowKind::Terminal) {
+        if (!g_config.aiCliTrackTerminals) return;
+        if (!MatchAiTerminalWindow(hwnd, session)) return;
+        isAiTerminal = true;
+    } else {
+        std::wstring exeName;
+        if (!GetProcessImageName(hwnd, exeName) || !IsVSCodeExe(exeName)) return;
+    }
 
     DWORD pid = 0;
     GetWindowThreadProcessId(hwnd, &pid);
@@ -714,19 +772,23 @@ static void TrackWindow(HWND hwnd) {
     tw.overlay = CreateOverlay(g_hInstance, hwnd);
     tw.colorIndex = AllocateColorIndex();
     tw.pid = pid;
-    NoteVSCodeInstall(pid);
+    if (!isAiTerminal) NoteVSCodeInstall(pid);
     tw.trackSeq = g_nextTrackSeq++;
     tw.loadingEpisodeStartTick = GetTickCount64();
-    ApplyLabelForTitle(tw, title);
-    LogDiag(L"tracked(initial) hwnd=%p title=[%ls] rawLabel=[%ls] hasRepoInTitle=%d loadingEpisodeStartTick=%llu",
-            hwnd, title, tw.rawLabel.c_str(), tw.hasRepoInTitle, (unsigned long long)tw.loadingEpisodeStartTick);
+    if (isAiTerminal) ApplyLabelForAiTerminal(tw, session);
+    else ApplyLabelForTitle(tw, title);
+    LogDiag(L"tracked(initial) hwnd=%p kind=%ls title=[%ls] rawLabel=[%ls] hasRepoInTitle=%d "
+            L"loadingEpisodeStartTick=%llu",
+            hwnd, isAiTerminal ? L"ai-terminal" : L"vscode", title, tw.rawLabel.c_str(), tw.hasRepoInTitle,
+            (unsigned long long)tw.loadingEpisodeStartTick);
     g_tracked[hwnd] = tw;
     SyncOverlay(hwnd, g_tracked[hwnd]);
     AddPidHooks(pid);
     UpdateForegroundPollTimer();
 
-    Log(L"tracked hwnd=%p colorIndex=%d overlay=%p pid=%lu title=[%ls] label=[%ls]", hwnd, tw.colorIndex, tw.overlay,
-        pid, title, tw.label.c_str());
+    Log(L"tracked %ls hwnd=%p colorIndex=%d overlay=%p pid=%lu title=[%ls] label=[%ls]",
+        isAiTerminal ? L"AI CLI terminal" : L"window", hwnd, tw.colorIndex, tw.overlay, pid, title,
+        tw.label.c_str());
 }
 
 static void UntrackWindow(HWND hwnd) {
@@ -867,7 +929,8 @@ void RescanAllWindows() {
 
     std::vector<HWND> stale;
     for (auto& kv : g_tracked) {
-        if (!IsWindow(kv.first) || !IsCandidateTopLevelWindow(kv.first)) {
+        if (!IsWindow(kv.first) || !IsCandidateTopLevelWindow(kv.first) ||
+            (kv.second.aiTerminal && !g_config.aiCliTrackTerminals)) {
             stale.push_back(kv.first);
         }
     }
@@ -915,6 +978,8 @@ void PollForegroundChange() {
 
 void RefreshAllLabels() {
     for (auto& kv : g_tracked) {
+        // A terminal's label comes from its launch, not from its title.
+        if (kv.second.aiTerminal) continue;
         wchar_t title[512] = {};
         GetWindowTextW(kv.first, title, 512);
         ApplyLabelForTitle(kv.second, title);
@@ -941,7 +1006,12 @@ size_t TrackedWindowCount() {
 std::vector<HWND> GetTrackedWindows() {
     std::vector<HWND> windows;
     windows.reserve(g_tracked.size());
-    for (const auto& kv : g_tracked) windows.push_back(kv.first);
+    // VS Code windows only: the tray Close All Windows action is about VS
+    // Code, and closing the terminals a CLI is working in along with them
+    // would be a surprise, not a convenience.
+    for (const auto& kv : g_tracked) {
+        if (!kv.second.aiTerminal) windows.push_back(kv.first);
+    }
     return windows;
 }
 
@@ -949,6 +1019,9 @@ std::vector<ReopenWindow> GetReopenableWindows() {
     std::vector<ReopenWindow> result;
     for (auto& kv : g_tracked) {
         if (!IsWindow(kv.first) || !IsWindowVisible(kv.first)) continue;
+        // Terminals are left out for the same reason as in
+        // GetTrackedWindows: Restart All Windows restarts VS Code.
+        if (kv.second.aiTerminal) continue;
         TrackedWindow& tw = kv.second;
         UpdateWindowProfile(kv.first, tw);
         ReopenWindow w;
@@ -986,6 +1059,7 @@ std::vector<TrackedWindowDiag> GetTrackedWindowDiagnostics() {
         d.branch = tw.branch;
         d.folderName = tw.folderName;
         d.repoName = tw.repoName;
+        d.aiTerminal = tw.aiTerminal;
         result.push_back(d);
     }
     return result;
@@ -1019,6 +1093,12 @@ void CALLBACK WinEventProc(HWINEVENTHOOK, DWORD event, HWND hwnd, LONG idObject,
         // title.
         auto it = g_tracked.find(hwnd);
         if (it != g_tracked.end()) {
+            // A terminal's title is the CLI's to change as it works (Claude
+            // Code puts its current task there) and says nothing about the
+            // item, whose folder and account came from the launch -- so a
+            // retitle is not a reload here, and must not restart a loading
+            // episode or re-derive a label.
+            if (it->second.aiTerminal && event == EVENT_OBJECT_NAMECHANGE) return;
             if (event == EVENT_OBJECT_NAMECHANGE) {
                 // A reload (Developer: Reload Window), or the window first
                 // appearing, starts a fresh loading episode the moment any
@@ -1047,6 +1127,13 @@ void CALLBACK WinEventProc(HWINEVENTHOOK, DWORD event, HWND hwnd, LONG idObject,
                 SyncOverlay(hwnd, it->second);
             }
         } else {
+            // While a CLI launch is still looking for its window, offer it
+            // every untracked window that stirs -- including ones
+            // TrackWindow won't look at yet, because a terminal can be
+            // created, titled and retitled by the CLI before it is ever
+            // shown (see ai_terminal.h's ClaimAiTerminalWindow). Costs a
+            // class name lookup, and only in the seconds after a launch.
+            if (AiTerminalLaunchPending()) ClaimAiTerminalWindow(hwnd);
             TrackWindow(hwnd);
         }
     } else if (event == EVENT_OBJECT_LOCATIONCHANGE || event == EVENT_SYSTEM_FOREGROUND) {

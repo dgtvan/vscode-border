@@ -61,6 +61,11 @@ struct Config {
 
     // Terminal an AI CLI launch opens in -- see ai_cli.h.
     AiCliTerminal aiCliTerminal = AiCliTerminal::Auto;
+    // Whether a terminal the hub launched is tracked like a VS Code window
+    // -- its own border and hub item (see ai_terminal.h). Off leaves a
+    // launch as a launch and nothing more; terminals already tracked are
+    // dropped on the next rescan.
+    bool aiCliTrackTerminals = true;
 
     // Usage rings on the hub, one pair per enabled assistant profile.
     bool usageMeterEnabled = true;

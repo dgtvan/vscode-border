@@ -32,6 +32,12 @@ struct ProjectListHudEntry {
     ClaudeStatus claudeStatus = ClaudeStatus::None;
     bool profileKnown = false;
     bool emptyWindow = false;
+    // A terminal the hub launched an AI CLI session in rather than a VS
+    // Code window (see ai_terminal.h). Its item is drawn with a terminal
+    // prompt marker in front of the label, so it is told apart from the VS
+    // Code window on the same folder, which carries the same label; and the
+    // menu leaves out what only a VS Code window can do.
+    bool aiTerminal = false;
     std::wstring profile;   // shared assistant account ID; empty is None when profileKnown
     bool showProfileIcon = false; // the profile's icon in front of the label (see ShowsProfileIcon)
     // True while rawLabel might still change (VS Code's title/worktree
