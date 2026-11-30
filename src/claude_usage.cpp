@@ -593,7 +593,7 @@ void SyncClaudeUsageMonitor(HWND notifyWnd, UINT notifyMsg) {
     std::vector<std::wstring> profiles;
     if (g_config.usageMeterEnabled) {
         for (const Profile& p : g_config.profiles)
-            if (p.type == ProfileType::Claude && p.usageEnabled) profiles.push_back(ProfileId(p));
+            if (p.enabled && p.type == ProfileType::Claude && p.usageEnabled) profiles.push_back(ProfileId(p));
     }
     bool same = profiles.size() == g_workers.size() && g_config.usageMeterRefreshMinutes == g_intervalMinutes;
     for (size_t i = 0; same && i < profiles.size(); i++) {

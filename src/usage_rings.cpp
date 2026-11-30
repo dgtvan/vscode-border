@@ -10,7 +10,7 @@ std::vector<ProjectListHudUsageRing> BuildProfileUsageRings() {
     auto claude = GetClaudeUsageSnapshots();
     auto codex = GetCodexUsageSnapshots();
     for (const auto& p : g_config.profiles) {
-        if (!p.usageEnabled || p.type == ProfileType::None) continue;
+        if (!p.enabled || !p.usageEnabled || p.type == ProfileType::None) continue;
         ProjectListHudUsageRing ring;
         ring.profile = ProfileId(p);
         ring.showProfileIcon = p.ringBadge && ShowsProfileIcon(ring.profile);

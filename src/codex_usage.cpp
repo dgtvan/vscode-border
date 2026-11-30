@@ -109,7 +109,7 @@ void SyncCodexUsageMonitor(HWND notifyWnd, UINT notifyMsg) {
     std::vector<std::wstring> paths, environments, ids;
     if (g_config.usageMeterEnabled) {
         for (const auto& p : g_config.profiles) {
-            if (p.type != ProfileType::Codex || !p.usageEnabled) continue;
+            if (!p.enabled || p.type != ProfileType::Codex || !p.usageEnabled) continue;
             ids.push_back(ProfileId(p));
             paths.push_back(p.configDir);
             environments.push_back(ProfileEnvironment(ProfileId(p)));

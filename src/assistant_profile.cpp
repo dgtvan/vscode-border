@@ -222,15 +222,22 @@ std::wstring ProfileForVSCodeProfileName(const std::wstring& name) {
 
 std::wstring LastProfileForFolder(const std::wstring& folder) {
     if (folder.empty()) return L"";
-    return ProfileForVSCodeProfileName(VSCodeProfileForFolder(TrimTrailingSeparators(folder)));
+    std::wstring id = ProfileForVSCodeProfileName(VSCodeProfileForFolder(TrimTrailingSeparators(folder)));
+    return ProfileEnabled(id) ? id : std::wstring();
 }
 
 std::vector<std::wstring> ConfiguredProfileIds() {
     std::vector<std::wstring> out;
     for (const Profile& p : g_config.profiles) {
+        if (!p.enabled) continue;
         out.push_back(ProfileId(p));
     }
     return out;
+}
+
+bool ProfileEnabled(const std::wstring& id) {
+    const Profile* p = FindProfile(id);
+    return !p || p->enabled;
 }
 
 const Profile* FindProfile(const std::wstring& id) {

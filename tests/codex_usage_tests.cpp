@@ -211,6 +211,19 @@ void MigrationTests(const std::wstring& dir) {
     Config ten;
     ReadProfileConfig(again, ten);
     Check(ten.profiles.size() == 10 && ten.profiles.back().slot == 10, "all ten existing accounts fit without loss");
+    // profile_<n>_enabled: an account can be switched off without taking its
+    // lines out of config.ini (see assistant_profile.h). Empty means on,
+    // like the other account toggles.
+    Config switching;
+    ReadProfileConfig("profile_1_type=Claude\nprofile_1_profile_path=C:/accounts/on\n"
+                      "profile_2_type=Codex\nprofile_2_profile_path=C:/accounts/off\nprofile_2_enabled=false\n"
+                      "profile_3_type=Codex\nprofile_3_profile_path=C:/accounts/blank\nprofile_3_enabled=\n",
+                      switching);
+    Check(switching.profiles.size() == 3, "a switched-off account is still configured");
+    Check(switching.profiles.size() == 3 && switching.profiles[0].enabled && !switching.profiles[1].enabled,
+          "profile_<n>_enabled=false switches that account off");
+    Check(switching.profiles.size() == 3 && switching.profiles[2].enabled,
+          "an empty profile_<n>_enabled leaves the account on");
     Config bom;
     ReadProfileConfig("\xEF\xBB\xBFprofile_1_type=Codex\nprofile_1_profile_path=C:/accounts/bom\n", bom);
     Check(bom.profiles.size() == 1, "UTF-8 BOM does not disable the first profile");
@@ -713,6 +726,28 @@ void ExternalEvidenceTests() {
           "a Codex folder keeps its account even though the Claude extension left a lock");
     Check(ProfileFromExternalEvidence(L"", L"vs-codex") == codexId, "a Codex folder resolves from its profile alone");
     Check(ProfileFromExternalEvidence(L"", L"").empty(), "no evidence leaves the account unknown");
+
+    // An account switched off (profile_<n>_enabled=false) is offered
+    // nowhere, while a window already open on it is still recognized as
+    // its -- so nothing on screen changes when it is switched off.
+    std::vector<Profile> switchedOff = g_config.profiles;
+    switchedOff[1].enabled = false;
+    g_config.profiles = switchedOff;
+    std::vector<std::wstring> offered = ConfiguredProfileIds();
+    Check(offered.size() == 2, "a switched-off account is not offered");
+    Check(std::none_of(offered.begin(), offered.end(),
+                       [&](const std::wstring& id) { return SameProfile(id, secondId); }),
+          "it is the switched-off account that is missing");
+    Check(offered.size() == 2 && SameProfile(offered[0], firstId) && SameProfile(offered[1], codexId),
+          "the accounts left keep their slot order");
+    Check(!ProfileEnabled(secondId) && ProfileEnabled(firstId), "an account knows whether it is switched on");
+    Check(ProfileEnabled(L"C:\accounts\nobody"), "an account nothing knows about counts as switched on");
+    Check(FindProfile(secondId) != nullptr && ProfileName(secondId) == L"second",
+          "a switched-off account is still found by id, so its windows keep their name");
+    Check(ProfileForVSCodeProfileName(L"vs-two") == secondId,
+          "a window on a switched-off account is still recognized from its VS Code profile");
+    Check(ProfileFromExternalEvidence(secondId, L"") == secondId,
+          "a live lock still identifies a switched-off account's window");
     g_config.profiles = saved;
 }
 // Hub item notes (see project_note.h). GetExeDir() is this test exe's own

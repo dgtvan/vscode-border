@@ -20,6 +20,9 @@ struct Profile {
                                 // (code --profile), empty for none -- see vscode_profiles.h
     bool hasColor = false;
     COLORREF color = RGB(0, 0, 0);
+    bool enabled = true;    // false: configured but switched off -- the account is not offered for a
+                            // launch and nothing of it is polled, while a window already open on it is
+                            // still recognized as its (see README "Turning an account off")
     bool ringBadge = true;
     bool usageEnabled = true;
     bool isDefault = false; // standard provider folder: no fallback icon
