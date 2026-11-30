@@ -946,8 +946,8 @@ static void AppendProfileSubmenu(HMENU m, HMENU sub, const std::wstring& profile
     SetProfileMenuIcon(m, profile);
 }
 
-// Appends the AI CLI launch entry, named `text` (e.g. L"Start AI CLI",
-// L"Open in AI CLI"), to `menu`: a submenu of the configured accounts whose
+// Appends the AI CLI launch entry, named `text` (e.g. L"Start CLI",
+// L"Open in CLI"), to `menu`: a submenu of the configured accounts whose
 // provider has a CLI (`cliProfiles` -- see AiCliProfileIds), or, when there
 // is no such account, a single plain item that runs the first provider's CLI
 // on whatever account the environment selects -- the same shape "Start VS
@@ -1025,14 +1025,14 @@ static bool PickFolder(HWND owner, std::wstring& outFolder) {
     return picked;
 }
 
-// Appends the "+" button's "Start AI CLI" entry to `menu`. Unlike
+// Appends the "+" button's "Start CLI" entry to `menu`. Unlike
 // AppendCliMenu's launches, which have a project folder to run the session
 // in, a fresh session has no project and so no folder either -- so every
 // leaf here is that choice: the user profile folder (what this launch has
 // always used -- see ai_cli.h) or one picked with the shell's folder dialog.
 // Each account in `cliProfiles` therefore expands to those two, with the
 // first account bolded as before; with no such account they sit directly
-// under "Start AI CLI" and launch the first provider's CLI on whatever
+// under "Start CLI" and launch the first provider's CLI on whatever
 // account the environment selects. Command ids are `base + the account's
 // index in cliProfiles * stride` for the user profile folder and one past
 // that for a picked folder, so `stride` must be at least 2.
@@ -1053,7 +1053,7 @@ static void AppendStartCliMenu(HMENU menu, UINT base, UINT stride, const std::ve
         }
         SetMenuDefaultItem(cliMenu, 0, TRUE); // by position: an account is a submenu now, so it has no id
     }
-    AppendMenuW(menu, MF_POPUP, (UINT_PTR)cliMenu, L"Start AI CLI");
+    AppendMenuW(menu, MF_POPUP, (UINT_PTR)cliMenu, L"Start CLI");
 }
 
 // Loads Msftedit.dll once, which is what registers the Rich Edit 4.1 window
@@ -1787,8 +1787,8 @@ static void ShowItemContextMenu(HWND hud, ProjectListHudState* state, int index,
     // AppendMenuW(menu, itemFlags, 9, L"Note");
     // AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     // Reopen As ids: kReopenAsBase + the configured profile's index.
-    // Open in AI CLI ids: kOpenCliBase + the CLI-capable profile's index.
-    // Open in New Window As ids (a terminal item only): kOpenAsBase + the
+    // Open in CLI ids: kOpenCliBase + the CLI-capable profile's index.
+    // Open in VS Code As ids (a terminal item only): kOpenAsBase + the
     // configured profile's index. Decoded back on return below, highest
     // base first.
     const UINT kReopenAsBase = 0x100, kOpenCliBase = 0x200, kOpenAsBase = 0x300;
@@ -1800,7 +1800,7 @@ static void ShowItemContextMenu(HWND hud, ProjectListHudState* state, int index,
     } else if ((hasPath || entry.emptyWindow) && !entry.aiTerminal) {
         // "Reopen As" closes the window and opens its folder again as
         // another account -- there is no equivalent for a terminal: a CLI
-        // session is started, not reopened, and "Open in AI CLI" below
+        // session is started, not reopened, and "Open in CLI" below
         // already starts one as any account without disturbing this one.
         HMENU reopenMenu = CreatePopupMenu();
         for (size_t slot = 0; slot < profiles.size(); slot++) {
@@ -1824,25 +1824,25 @@ static void ShowItemContextMenu(HWND hud, ProjectListHudState* state, int index,
         // CLI" below: a launch beside the terminal, which is left running,
         // so every account is listed -- this one's included.
         if (profiles.empty()) {
-            AppendMenuW(menu, MF_STRING, kOpenAsBase, L"Open in New Window");
+            AppendMenuW(menu, MF_STRING, kOpenAsBase, L"Open in VS Code");
             AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
         } else {
             HMENU openAsMenu = CreatePopupMenu();
             for (size_t slot = 0; slot < profiles.size(); slot++) {
                 AppendProfileMenuItem(openAsMenu, kOpenAsBase + (UINT)slot, profiles[slot]);
             }
-            AppendMenuW(menu, MF_POPUP, (UINT_PTR)openAsMenu, L"Open in New Window As");
+            AppendMenuW(menu, MF_POPUP, (UINT_PTR)openAsMenu, L"Open in VS Code As");
             AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
         }
     }
-    // "Open in AI CLI" starts a terminal CLI session for this item's folder
+    // "Open in CLI" starts a terminal CLI session for this item's folder
     // (see ai_cli.h) -- a launch alongside the window, not a replacement for
     // it, so unlike "Reopen As" it doesn't touch the window and the item's
     // own account is listed too. Left off with no path: a CLI session with
     // nowhere to run is just a shell in the user's home folder, which the
-    // "+" button's "Start AI CLI" already offers.
+    // "+" button's "Start CLI" already offers.
     if (hasPath || loading) {
-        AppendCliMenu(menu, kOpenCliBase, cliProfiles, L"Open in AI CLI", loading, true);
+        AppendCliMenu(menu, kOpenCliBase, cliProfiles, L"Open in CLI", loading, true);
         AppendMenuW(menu, itemFlags, 5, L"Copy Directory Path");
         AppendMenuW(menu, itemFlags, 6, L"Open Directory in File Explorer");
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
@@ -1872,12 +1872,12 @@ static void ShowItemContextMenu(HWND hud, ProjectListHudState* state, int index,
     SyncItemTooltip(hud, state);   // the menu covers the item; its tooltip shouldn't sit over the menu
     int cmd = TrackPopupMenu(menu, TPM_RETURNCMD, screenPt.x, screenPt.y, 0, hud, nullptr);
     state->contextMenuOpen = false;
-    DestroyMenu(menu); // recursively destroys the Reopen As, Open in AI CLI and Open in New Window As submenus too
+    DestroyMenu(menu); // recursively destroys the Reopen As, Open in CLI and Open in VS Code As submenus too
     if (cmd >= (int)kOpenAsBase) {
         size_t slot = (size_t)(cmd - (int)kOpenAsBase);
         if (!profiles.empty() && slot >= profiles.size()) return;
         const std::wstring profile = profiles.empty() ? std::wstring() : profiles[slot];
-        Log(L"hud item menu: [%ls] -> Open in New Window As [%ls]", entry.label.c_str(),
+        Log(L"hud item menu: [%ls] -> Open in VS Code As [%ls]", entry.label.c_str(),
             ProfileName(profile).c_str());
         OpenNewVSCodeWindow(AnyTrackedWindow(state), entry.path, L"hud-item-open-in-new-window", profile);
         return;
@@ -1886,7 +1886,7 @@ static void ShowItemContextMenu(HWND hud, ProjectListHudState* state, int index,
         size_t slot = (size_t)(cmd - (int)kOpenCliBase);
         if (!cliProfiles.empty() && slot >= cliProfiles.size()) return;
         std::wstring profile = cliProfiles.empty() ? std::wstring() : cliProfiles[slot];
-        Log(L"hud item menu: [%ls] -> Open in AI CLI as [%ls]", entry.label.c_str(), ProfileName(profile).c_str());
+        Log(L"hud item menu: [%ls] -> Open in CLI as [%ls]", entry.label.c_str(), ProfileName(profile).c_str());
         OpenAiCliSession(entry.path, L"hud-item-open-in-ai-cli", profile);
         return;
     }
@@ -2011,10 +2011,10 @@ static LastOpen LastOpenForFolder(const std::wstring& folder) {
 // favourite or not -- and, after another separator, a "Favourites"
 // submenu holding the saved favourite projects (see favourites.h) sorted by
 // label. Each project is its own
-// submenu -- hovering its name expands it to "Open in New Window as Last"
-// or "Open in AI CLI as Last", which reopens the project the way it was
+// submenu -- hovering its name expands it to "Open in VS Code as Last"
+// or "Open in CLI as Last", which reopens the project the way it was
 // open last, on the account it was open as -- shown as the item's icon; see
-// LastOpenForFolder, absent when the folder names none -- "Open in New Window As" (a
+// LastOpenForFolder, absent when the folder names none -- "Open in VS Code As" (a
 // submenu of every profile it could open as -- see vscode_cli.h's
 // OpenNewVSCodeWindow; on an open folder it just re-activates its window,
 // whatever profile that runs), "Copy Directory Path" / "Open Directory in
@@ -2127,19 +2127,19 @@ static void ShowNewWindowButtonMenu(HWND hud, ProjectListHudState* state, POINT 
             const LastOpen last = profiles.empty() ? LastOpen() : LastOpenForFolder(p.path);
             if (!last.profile.empty()) {
                 AppendMenuW(sub, MF_STRING, kOpenLastBase + (UINT)i,
-                            last.aiCli ? L"Open in AI CLI as Last" : L"Open in New Window as Last");
+                            last.aiCli ? L"Open in CLI as Last" : L"Open in VS Code as Last");
                 SetProfileMenuIcon(sub, last.profile);
             }
             if (profiles.empty()) {
-                AppendMenuW(sub, MF_STRING, kOpenAsBase + (UINT)i * kOpenAsStride, L"Open in New Window");
+                AppendMenuW(sub, MF_STRING, kOpenAsBase + (UINT)i * kOpenAsStride, L"Open in VS Code");
             } else {
                 HMENU asMenu = CreatePopupMenu();
                 for (size_t slot = 0; slot < profiles.size(); slot++) {
                     AppendProfileMenuItem(asMenu, kOpenAsBase + (UINT)i * kOpenAsStride + (UINT)slot, profiles[slot]);
                 }
-                AppendMenuW(sub, MF_POPUP, (UINT_PTR)asMenu, L"Open in New Window As");
+                AppendMenuW(sub, MF_POPUP, (UINT_PTR)asMenu, L"Open in VS Code As");
             }
-            AppendCliMenu(sub, kOpenCliBase + (UINT)i * kOpenAsStride, cliProfiles, L"Open in AI CLI", false,
+            AppendCliMenu(sub, kOpenCliBase + (UINT)i * kOpenAsStride, cliProfiles, L"Open in CLI", false,
                           false);
             AppendMenuW(sub, MF_SEPARATOR, 0, nullptr);
             AppendMenuW(sub, MF_STRING, kCopyPathBase + (UINT)i, L"Copy Directory Path");
@@ -2163,7 +2163,7 @@ static void ShowNewWindowButtonMenu(HWND hud, ProjectListHudState* state, POINT 
     SyncItemTooltip(hud, state);   // the menu covers the item; its tooltip shouldn't sit over the menu
     int cmd = TrackPopupMenu(menu, TPM_RETURNCMD, screenPt.x, screenPt.y, 0, hud, nullptr);
     state->contextMenuOpen = false;
-    DestroyMenu(menu); // recursively destroys the Start VS Code, Start AI CLI, Favourites, Recent, per-project,
+    DestroyMenu(menu); // recursively destroys the Start VS Code, Start CLI, Favourites, Recent, per-project,
                        // open-as and open-in-AI-CLI submenus too
 
     if (cmd <= 0) return;
@@ -2184,7 +2184,7 @@ static void ShowNewWindowButtonMenu(HWND hud, ProjectListHudState* state, POINT 
             bool chose = PickFolder(hud, folder);
             state->contextMenuOpen = false;
             if (!chose) {
-                Log(L"hud new window menu: Start AI CLI as [%ls] -- no working directory chosen",
+                Log(L"hud new window menu: Start CLI as [%ls] -- no working directory chosen",
                     ProfileName(profile).c_str());
                 return;
             }

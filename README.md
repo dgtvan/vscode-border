@@ -252,10 +252,10 @@ actions, favourites, close.
   one forward. If the window is still open a minute later (the close was
   cancelled), nothing is reopened. The submenu is omitted when there is no
   other configured account. On a [CLI terminal item](#ai-cli-launches),
-  which has no window to reopen, **Open in New Window As** takes this
+  which has no window to reopen, **Open in VS Code As** takes this
   place instead: a submenu of every configured account that opens the
   terminal's folder in VS Code, leaving the terminal running.
-- **Open in AI CLI** starts a terminal CLI session in this window's folder
+- **Open in CLI** starts a terminal CLI session in this window's folder
   -- see [AI CLI launches](#ai-cli-launches). It's a submenu of the
   assistant accounts, this window's own included: unlike **Reopen As** this
   doesn't touch the window, it just opens a terminal beside it. Left off for
@@ -456,19 +456,19 @@ window switches it over to the folder's own alias, if any.
 Clicking the fixed "+" square at the end of the project list HUD opens a
 menu. **Start VS Code** opens a brand-new, empty VS Code window -- with
 [assistant profiles](#assistant-profiles) configured it's a
-submenu of which profile to open it as. **Start AI CLI** sits beside it and
+submenu of which profile to open it as. **Start CLI** sits beside it and
 does the same for a terminal CLI session, with each account expanding once
 more to the working directory to start it in -- see [AI CLI
 launches](#ai-cli-launches). Below them, past a divider, is
 **Recent** (see below), then past another divider a
 **Favourites** submenu: your saved favourite projects/folders
 sorted by name, one submenu per favourite -- hover a favourite's name to expand it to
-**Open in New Window as Last** / **Open in AI CLI as Last** (one click,
+**Open in VS Code as Last** / **Open in CLI as Last** (one click,
 straight back to how the folder was open last -- a window or a CLI session,
 on the account shown as the item's icon; see below), **Open in
-New Window As** (a submenu of the assistant profiles to open it as;
+VS Code As** (a submenu of the assistant profiles to open it as;
 on an open folder it just brings its window forward, whatever profile that
-runs), **Open in AI CLI** (a terminal CLI session in that folder -- see
+runs), **Open in CLI** (a terminal CLI session in that folder -- see
 [AI CLI launches](#ai-cli-launches)), **Copy Directory Path** / **Open Directory in File Explorer** (as
 on a HUD item), **Set Alias...** / **Clear Alias** (the same
 [aliases](#project-list-hud-aliases) as on a HUD item, so a favourite can be
@@ -484,14 +484,14 @@ Favourites** in its place. That only reaches a favourite while its window is
 open, though -- the "+" button's own menu is the way to remove one that
 isn't. A favourite is the folder, matched by its path (not label text),
 whatever [assistant profile](#assistant-profiles) its window runs: the star shows
-for it in any profile, and it stores no profile -- **Open in New Window As**
+for it in any profile, and it stores no profile -- **Open in VS Code As**
 picks one each time.
 
 **...as Last** is the shortcut for the usual case: one click puts the
 project back the way it was open last -- the same account, and the same one
 of the two ways the hub can open it. The account shows as the item's icon,
-and the item's text says which way it opens: **Open in New Window as Last**
-for a VS Code window, **Open in AI CLI as Last** for a terminal [CLI
+and the item's text says which way it opens: **Open in VS Code as Last**
+for a VS Code window, **Open in CLI as Last** for a terminal [CLI
 session](#ai-cli-launches).
 
 Two records answer that, each for the half it knows:
@@ -514,7 +514,7 @@ The item is absent when neither knows: a folder VS Code never opened and
 this app never launched, one last opened on the default profile, or one on a
 VS Code profile no configured account claims (or one that is [switched
 off](#assistant-profiles)). A window opened from here pins the folder to
-that account's VS Code profile again, as any **Open in New Window As** does.
+that account's VS Code profile again, as any **Open in VS Code As** does.
 Only launches the hub itself made are in `recents.ini`, so a project you
 last opened by hand -- from VS Code's own Recent list, or a shortcut --
 offers a window, which is what VS Code's association then says. A favourite's alias is keyed by the label its window
@@ -535,7 +535,7 @@ exist are left out. Two sources are merged into that one list:
   launch](#ai-cli-launches) count: VS Code only records a folder once a VS
   Code *window* has it open, so a folder you only ever opened a CLI session
   in would otherwise never appear here. Both launch paths are recorded the
-  same way, so **Open in AI CLI** and **Open in New Window As** both put
+  same way, so **Open in CLI** and **Open in VS Code As** both put
   their folder at the top of this list.
 
 A folder in both sources appears once, at whichever of the two times is
@@ -550,18 +550,18 @@ Besides opening VS Code windows, the hub can start an AI coding assistant as
 a **terminal CLI session**, on the same [assistant
 profiles](#assistant-profiles) the window launches use:
 
-- **Start AI CLI**, in the "+" button's menu next to **Start VS Code**,
+- **Start CLI**, in the "+" button's menu next to **Start VS Code**,
   starts a session with no project. Having no project, it has no folder to
   run in either, so each account expands to that choice: **Use User Profile
   as Working Directory** (your user profile folder, which this launch has
   always used) or **Select Working Directory...**, which opens the shell's
   folder picker and starts the session in the folder you pick.
-- **Open in AI CLI**, on a HUD item's right-click menu and on each
+- **Open in CLI**, on a HUD item's right-click menu and on each
   favourite/recent project in the "+" button's menu, starts one in that
   project's folder.
 
 Both are submenus of which account to run as, in profile slot order, with
-the same names and icons as the window launches -- **Start AI CLI** one
+the same names and icons as the window launches -- **Start CLI** one
 level further, as above. The account is what picks
 the CLI: a Claude account runs Claude Code's `claude` pointed at that
 account's folder via `CLAUDE_CONFIG_DIR`, a Codex account runs `codex`
@@ -656,11 +656,11 @@ worth knowing:
   [aliases](#project-list-hud-aliases)), so renaming the project renames
   both, and the hub keeps the two items next to each other.
 
-Its menu has **Open in New Window As** where a window item has **Reopen
+Its menu has **Open in VS Code As** where a window item has **Reopen
 As**: a CLI session is started, not reopened, so instead of closing and
 reopening anything, that submenu opens the terminal's folder in VS Code as
 whichever account you pick, with the terminal left running beside it. Along
-with **Open in AI CLI**, which starts another session the same way, a
+with **Open in CLI**, which starts another session the same way, a
 project the hub only ever opened a CLI session in can be opened either way
 from its own item. **Close Window** sends the terminal the same close
 request its own X button does. The tray's **Close All Windows** and
@@ -888,11 +888,11 @@ every hub sync (`src/codex_provider.*`).
 
 A profile is one Claude or Codex account folder. Configure up to ten in
 `bin\config.ini`; both launch menus and usage rings follow slot order.
-The **Start VS Code**, **Open in New Window As**, and **Reopen As** menus
+The **Start VS Code**, **Open in VS Code As**, and **Reopen As** menus
 show only configured accounts, using their profile names without added
 provider prefixes. Reopen As works for empty windows too. With no accounts
 configured, ordinary start/open actions launch a window without an assistant.
-The same accounts drive **Start AI CLI** / **Open in AI CLI**, which list
+The same accounts drive **Start CLI** / **Open in CLI**, which list
 every Claude and Codex account whether or not its CLI is installed -- see
 [AI CLI launches](#ai-cli-launches).
 
@@ -954,7 +954,7 @@ profile_2_vscode_profile=Codex Personal
 - **Switching an account off:** `_enabled=false` keeps the account's lines in
   `config.ini` but takes it out of use, for when you want it back later
   without retyping it. It disappears from everywhere a launch starts
-  (**Start VS Code**, **Start AI CLI**, **Open in New Window As** and **as
+  (**Start VS Code**, **Start CLI**, **Open in VS Code As** and **as
   Last**, **Reopen As**), shows no usage ring, and nothing of it is polled:
   no usage is fetched, no hooks are installed in its folder (any already
   there come out on the next sync), and its own CLI sessions stop driving
