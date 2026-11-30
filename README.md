@@ -251,7 +251,10 @@ actions, favourites, close.
   since VS Code keeps one window per folder and would just bring the old
   one forward. If the window is still open a minute later (the close was
   cancelled), nothing is reopened. The submenu is omitted when there is no
-  other configured account.
+  other configured account. On a [CLI terminal item](#ai-cli-launches),
+  which has no window to reopen, **Open in New Window As** takes this
+  place instead: a submenu of every configured account that opens the
+  terminal's folder in VS Code, leaving the terminal running.
 - **Open in AI CLI** starts a terminal CLI session in this window's folder
   -- see [AI CLI launches](#ai-cli-launches). It's a submenu of the
   assistant accounts, this window's own included: unlike **Reopen As** this
@@ -653,9 +656,13 @@ worth knowing:
   [aliases](#project-list-hud-aliases)), so renaming the project renames
   both, and the hub keeps the two items next to each other.
 
-Its menu leaves out **Reopen As** -- a CLI session is started, not reopened,
-and **Open in AI CLI** already starts another one as any account without
-disturbing this one. **Close Window** sends the terminal the same close
+Its menu has **Open in New Window As** where a window item has **Reopen
+As**: a CLI session is started, not reopened, so instead of closing and
+reopening anything, that submenu opens the terminal's folder in VS Code as
+whichever account you pick, with the terminal left running beside it. Along
+with **Open in AI CLI**, which starts another session the same way, a
+project the hub only ever opened a CLI session in can be opened either way
+from its own item. **Close Window** sends the terminal the same close
 request its own X button does. The tray's **Close All Windows** and
 **Restart All Windows** don't touch CLI terminals: "all windows" there means
 VS Code.
