@@ -14,6 +14,12 @@
 // appear in Recent. Every launch the app makes is recorded here instead,
 // whichever of the two it was, so both count the same.
 
+// Which of the app's two ways of opening a project a launch was.
+enum class LaunchKind {
+    VSCodeWindow,  // vscode_cli.h's OpenNewVSCodeWindow
+    AiCliSession,  // ai_cli.h's OpenAiCliSession
+};
+
 // One recorded launch.
 struct RecentLaunch {
     std::wstring path;         // absolute folder path, as it was launched
@@ -21,6 +27,8 @@ struct RecentLaunch {
                                  // file times RecentFolders ranks VS Code's own records by
     std::wstring profile;        // the account it was launched as (see assistant_profile.h), empty when
                                  // it was launched without one
+    LaunchKind kind = LaunchKind::VSCodeWindow; // how it was opened -- what an entry from an older
+                                                // file, which recorded only window launches, also means
 };
 
 // How many launches the file keeps: enough that the last few launches of
@@ -33,22 +41,28 @@ const size_t kMaxRecentLaunches = 20;
 // re-created at the same path -- keeps its place.
 std::vector<RecentLaunch> LoadRecentLaunches();
 
-// Records `folder` as launched now, as account `profile`, and persists
-// immediately -- moving it to the front if it was already there and dropping
-// the oldest entries past kMaxRecentLaunches. No-op for an empty `folder` (an
-// empty VS Code window or a CLI session with no working directory opens no
-// project).
-void RecordRecentLaunch(const std::wstring& folder, const std::wstring& profile = L"");
+// Records `folder` as launched now, as account `profile` and in the way
+// `kind` says, and persists immediately -- moving it to the front if it was
+// already there and dropping the oldest entries past kMaxRecentLaunches. No-op
+// for an empty `folder` (an empty VS Code window or a CLI session with no
+// working directory opens no project).
+void RecordRecentLaunch(const std::wstring& folder, const std::wstring& profile = L"",
+                        LaunchKind kind = LaunchKind::VSCodeWindow);
 
-// The account `folder` was last launched as by this app, or empty if it has
-// not been (or was launched without one). This is what lets a project that
-// only ever had an AI CLI session in it offer "Open in New Window as Last":
-// VS Code records which profile a folder is associated with, but only once a
-// VS Code *window* has opened it, so for such a project there is no record
-// anywhere else (see assistant_profile.h's LastProfileForFolder, which is
-// asked first -- what VS Code will actually do with the folder wins over
-// what this app remembers doing with it).
-std::wstring LastLaunchedProfileForFolder(const std::wstring& folder);
+// The last launch this app made in `folder` -- its account and whether it
+// was a window or a CLI session -- into `out`, false when it has never
+// launched that folder. This is what the HUD's "as Last" item is built from:
+// it is the only record of a project that has only ever had an AI CLI
+// session in it (VS Code records which profile a folder is associated with,
+// but only once a VS Code *window* has opened it -- see
+// assistant_profile.h's LastProfileForFolder), and the only record of which
+// of the two ways to reopen it with at all, since VS Code's association says
+// nothing about a CLI session. It covers only launches the app itself made,
+// so a folder the user then opened by hand -- from VS Code's own Recent, or
+// a shortcut -- is not in it; that is why a window launch still asks VS
+// Code's association for the account first, which a launch from anywhere
+// updates.
+bool LastLaunchForFolder(const std::wstring& folder, RecentLaunch& out);
 
 // The folders the HUD's "Recent" submenu offers, newest first: VS Code's own
 // records (worktree_resolver.h's RecentFolders) and the launches above,
