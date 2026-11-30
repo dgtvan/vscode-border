@@ -9,6 +9,7 @@
 #include "config.h"
 #include "dpi_util.h"
 #include "focus_trace.h"
+#include "hub_items.h"
 #include "label_alias.h"
 #include "logger.h"
 #include "overlay.h"
@@ -62,6 +63,10 @@ static const ULONGLONG kLoadingGraceMs = 20000;
 struct TrackedWindow {
     HWND overlay = nullptr;
     int colorIndex = 0;
+    std::wstring colorKey; // the aliasKey colorIndex was allocated for -- empty until a label has been
+                           // applied. A project's colour is remembered under its key (see hub_items.h),
+                           // so a window whose key turns out to be another project's needs the colour
+                           // that project is remembered on instead (see ReconcileColorForProject)
     int lastWidth = -1;
     int lastHeight = -1;
     DWORD pid = 0;
@@ -126,6 +131,10 @@ struct TrackedWindow {
 
 static long long g_nextTrackSeq = 0;
 
+static void ReconcileColorForProject(TrackedWindow& tw); // defined below, alongside the other colour
+                                                          // allocation, and used by the label choke
+                                                          // points that follow this
+
 // Single choke point for computing a tracked window's label fields, so
 // every call site (initial track, name-change debounce, RefreshAllLabels)
 // picks up alias resolution consistently. Also captures folderName (see its
@@ -161,6 +170,10 @@ static void ApplyLabelForTitle(TrackedWindow& tw, const std::wstring& title) {
     tw.aliasKey = tw.hasFolderOrRepoInTitle ? tw.rawLabel : SessionAliasKey(tw.trackSeq);
     tw.branch = parts.branch;
     tw.label = ResolveAlias(tw.aliasKey, tw.rawLabel);
+    // The key may only now have become the project's real one (a window that
+    // was still loading, or just switched folder), which is what its
+    // remembered colour is filed under.
+    ReconcileColorForProject(tw);
 }
 
 // See kLoadingGraceMs: true while this window's rawLabel might still
@@ -523,9 +536,15 @@ static int AllocateColorIndex() {
     if (g_colorInUse.size() != n) g_colorInUse.assign(n, false);
     if (g_colorOffset < 0) g_colorOffset = RandomColorOffset(n);
 
-    for (size_t i = 0; i < n; i++) {
-        size_t idx = (i + (size_t)g_colorOffset) % n;
-        if (!g_colorInUse[idx]) {
+    // A colour some remembered project is on is kept back for it, so a
+    // project whose window happens to be tracked first doesn't take the
+    // colour another one is about to ask for (see hub_items.h). Only as long
+    // as something else is free: a saturated palette hands out whatever is.
+    for (int pass = 0; pass < 2; pass++) {
+        for (size_t i = 0; i < n; i++) {
+            size_t idx = (i + (size_t)g_colorOffset) % n;
+            if (g_colorInUse[idx]) continue;
+            if (pass == 0 && HubItemColorClaimed((int)idx)) continue;
             g_colorInUse[idx] = true;
             return (int)idx;
         }
@@ -539,6 +558,48 @@ static void FreeColorIndex(int idx) {
     if (idx >= 0 && idx < (int)g_colorInUse.size()) g_colorInUse[idx] = false;
 }
 
+// The palette colour for a window on the project keyed `aliasKey`: the one
+// that project is remembered on (see hub_items.h) when it is still free,
+// else a fresh one, which the project is then remembered on from now on.
+// This is what keeps a project's border and hub item the same colour across
+// an app restart -- AllocateColorIndex alone starts from a per-run random
+// offset, so every project was recoloured on every start.
+//
+// A remembered colour another window already holds is not taken from it: two
+// windows can share one project key (a VS Code window and the CLI terminal
+// launched in its folder, see ai_terminal.h), and the second keeps what it
+// was allocated. Nothing is written back in that case either -- the two
+// would otherwise overwrite each other's memory on every title change.
+static int AllocateColorIndexFor(const std::wstring& aliasKey) {
+    bool storable = !aliasKey.empty() && !IsSessionAliasKey(aliasKey);
+    int saved = storable ? SavedHubItemColor(aliasKey) : -1;
+    if (saved >= 0 && saved < (int)g_config.palette.size()) {
+        if (g_colorInUse.size() != g_config.palette.size()) g_colorInUse.assign(g_config.palette.size(), false);
+        if (!g_colorInUse[saved]) {
+            g_colorInUse[saved] = true;
+            return saved;
+        }
+    }
+    int idx = AllocateColorIndex();
+    // Only when the project has nothing usable remembered -- it is new here,
+    // or the palette has since been shortened. A project whose remembered
+    // colour was simply taken keeps that memory for next time.
+    if (storable && (saved < 0 || saved >= (int)g_config.palette.size())) SaveHubItemColor(aliasKey, idx);
+    return idx;
+}
+
+// Moves a window onto its project's remembered colour once its alias key
+// turns out to be a different project's than the key it was given a colour
+// for -- a window that was still loading, or that just opened another
+// folder. No-op while the key still matches what the colour was allocated
+// for, which is the usual case on a repeated title parse.
+static void ReconcileColorForProject(TrackedWindow& tw) {
+    if (tw.aliasKey == tw.colorKey) return;
+    FreeColorIndex(tw.colorIndex);
+    tw.colorIndex = AllocateColorIndexFor(tw.aliasKey);
+    tw.colorKey = tw.aliasKey;
+}
+
 // Peeks whichever color AllocateColorIndex would hand out to the *next*
 // tracked window, without reserving it or advancing the round-robin cursor
 // -- used only to color the project list HUD's "+" new-window button so it
@@ -548,9 +609,13 @@ static int PeekNextColorIndex() {
     if (n == 0) return 0;
     int offset = g_colorOffset < 0 ? 0 : g_colorOffset;
     if (g_colorInUse.size() == n) {
-        for (size_t i = 0; i < n; i++) {
-            size_t idx = (i + (size_t)offset) % n;
-            if (!g_colorInUse[idx]) return (int)idx;
+        for (int pass = 0; pass < 2; pass++) {
+            for (size_t i = 0; i < n; i++) {
+                size_t idx = (i + (size_t)offset) % n;
+                if (g_colorInUse[idx]) continue;
+                if (pass == 0 && HubItemColorClaimed((int)idx)) continue;
+                return (int)idx;
+            }
         }
     }
     return (g_colorRoundRobin + offset) % (int)n;
@@ -729,6 +794,7 @@ static void ApplyLabelForAiTerminal(TrackedWindow& tw, const AiTerminalSession& 
     if (tw.rawLabel.empty()) tw.rawLabel = L"(no folder)";
     tw.aliasKey = tw.rawLabel;
     tw.label = ResolveAlias(tw.aliasKey, tw.rawLabel);
+    ReconcileColorForProject(tw);
     // Nothing about this item is still settling, so it is never drawn as
     // loading, and it is not an empty window either.
     tw.hasRepoInTitle = true;

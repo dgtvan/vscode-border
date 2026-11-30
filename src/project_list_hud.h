@@ -116,8 +116,9 @@ void HideProjectListHud(HWND hud);
 // band shows the desktop.
 void SetProjectListHudDocked(HWND hud, bool docked, int rowHeight, bool matchTaskbar);
 
-// Sorts `entries` to the last order the user dragged them into during this
-// run (never saved), with any entries not in it appended at the end in
+// Sorts `entries` to the order the hub was last in -- what the user dragged
+// them into, or where they ended up on the last run (see hub_items.h, which
+// outlives an app restart) -- with any entries not in it appended at the end in
 // the order they were tracked (favourites included -- being one doesn't
 // move an item) -- measures/sizes the HUD to fit them -- a single horizontal strip, every
 // item sharing one width -- and shows it at the right end of its band (see
@@ -134,9 +135,9 @@ void SetProjectListHudDocked(HWND hud, bool docked, int rowHeight, bool matchTas
 // Plain left-click-and-drag on an item (as
 // opposed to a plain click, which activates it) reorders it: other items
 // shift live to open a gap at the candidate drop position as the dragged
-// item, shown floating, follows the cursor. The result applies from the
-// drop until the app exits -- it isn't saved, since no window is reopened
-// at startup for a saved order to apply to. An item can be dropped
+// item, shown floating, follows the cursor. The result is saved (see
+// hub_items.h) and applies to those projects whenever they are open again,
+// including after the app restarts. An item can be dropped
 // anywhere in the list.
 void UpdateProjectListHud(HWND hud, const std::vector<ProjectListHudEntry>& entries,
                           const ProjectListHudStyle& style);

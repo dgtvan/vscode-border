@@ -4,6 +4,7 @@
 #include "note_editing.h"
 #include "note_template.h"
 #include "project_note.h"
+#include "hub_items.h"
 #include "recents.h"
 #include "profile_config.h"
 #include "usage_rings.h"
@@ -1035,6 +1036,85 @@ void RecentProjectFolderTests() {
     std::vector<RecentLaunch> stored = LoadRecentLaunches();
     Check(!stored.empty() && stored[0].path == gone, "a folder that no longer exists stays in the store");
 }
+
+// What the hub remembers across restarts (see hub_items.h): item order and
+// each project's palette colour. Same throwaway directory as
+// ProjectNoteTests, so hub_items.ini here is the test's own file, and the
+// store reads it once, on its first call -- so the hand-written file below
+// has to come first.
+void HubItemTests() {
+    // Behind a byte-order mark, as an editor would leave it: it must not
+    // become part of the first line's key.
+    Check(WriteFileBytes(GetExeDir() + L"\\hub_items.ini",
+                         "\xEF\xBB\xBF; a comment\n"
+                         "[project-a] - main=2\n"
+                         "[project-b]=\n"
+                         "no-equals-sign\n"
+                         "[project-c] - dev=not-a-number\n"
+                         "[project-d]=4\n"),
+          "a hub_items.ini can be put in place by hand, byte-order mark and all");
+
+    std::vector<std::wstring> order = SavedHubItemOrder();
+    Check(order.size() == 4, "a line with no usable colour still keeps its place in the order");
+    Check(order.size() == 4 && order[0] == L"[project-a] - main" && order[3] == L"[project-d]",
+          "the order is the order of the lines");
+    Check(SavedHubItemColor(L"[project-a] - main") == 2, "a remembered colour reads back");
+    Check(SavedHubItemColor(L"[project-b]") == -1, "a line with no colour remembers none");
+    Check(SavedHubItemColor(L"[project-c] - dev") == -1, "a colour that isn't a number is ignored");
+    Check(SavedHubItemColor(L"[project-x]") == -1, "a project the file doesn't mention remembers nothing");
+    Check(SavedHubItemColor(L"[PROJECT-A] - MAIN") == 2, "a project is matched case-insensitively");
+    Check(HubItemColorClaimed(2) && HubItemColorClaimed(4), "the colours in the file are claimed");
+    Check(!HubItemColorClaimed(3) && !HubItemColorClaimed(-1), "a colour no project is on is not claimed");
+
+    // A window with no folder open has only a per-run session key, which
+    // would match nothing on the next run.
+    const std::wstring session = SessionAliasKey(3);
+    SaveHubItemColor(session, 1);
+    Check(SavedHubItemColor(session) == -1, "a session key is not remembered");
+    Check(SavedHubItemOrder().size() == 4, "a session key does not reach the order either");
+    SaveHubItemColor(L"", 1);
+    Check(SavedHubItemOrder().size() == 4, "an empty key is not remembered");
+
+    SaveHubItemColor(L"[project-b]", 5);
+    Check(SavedHubItemColor(L"[project-b]") == 5, "a colour can be filled in for a project that had none");
+    Check(SavedHubItemOrder().size() == 4 && SavedHubItemOrder()[1] == L"[project-b]",
+          "filling in a colour leaves the project where it was");
+    SaveHubItemColor(L"[project-e]", 7);
+    order = SavedHubItemOrder();
+    Check(order.size() == 5 && order[4] == L"[project-e]", "a project seen for the first time goes on the end");
+    Check(ReadFileBytes(GetExeDir() + L"\\hub_items.ini").find("[project-e]=7") != std::string::npos,
+          "the remembered colour reaches hub_items.ini itself");
+
+    // The hub saves the order it is showing; the projects that aren't open
+    // right now have to keep their slots, or closing a window would cost
+    // that project its place.
+    SaveHubItemOrder({L"[project-d]", L"[project-a] - main", session, L""});
+    order = SavedHubItemOrder();
+    Check(order.size() == 5, "the projects that aren't open are kept");
+    Check(std::find(order.begin(), order.end(), std::wstring(L"[project-d]")) <
+              std::find(order.begin(), order.end(), std::wstring(L"[project-a] - main")),
+          "the open projects take the order they were given");
+    Check(order.size() == 5 && order[0] == L"[project-d]", "the first open project heads the order");
+    // [project-b] and [project-c] followed [project-a] in the file and are
+    // not open, so they stay behind it rather than taking its new slot.
+    Check(std::find(order.begin(), order.end(), std::wstring(L"[project-a] - main")) <
+              std::find(order.begin(), order.end(), std::wstring(L"[project-b]")),
+          "a closed project stays after the project it followed");
+    Check(SavedHubItemColor(L"[project-d]") == 4 && SavedHubItemColor(L"[project-e]") == 7,
+          "reordering keeps every project's colour");
+
+    // Two windows on one project (a VS Code window and the CLI terminal in
+    // its folder) share one key and must not become two entries.
+    SaveHubItemOrder({L"[project-d]", L"[project-d]", L"[project-a] - main"});
+    order = SavedHubItemOrder();
+    Check(std::count(order.begin(), order.end(), std::wstring(L"[project-d]")) == 1,
+          "a project listed twice is stored once");
+
+    for (int i = 0; i < (int)kMaxHubItems + 10; i++) {
+        SaveHubItemColor(L"[filler-" + std::to_wstring(i) + L"]", i % 6);
+    }
+    Check(SavedHubItemOrder().size() == kMaxHubItems, "the file keeps at most kMaxHubItems projects");
+}
 } // namespace
 
 int wmain(int argc, wchar_t** argv) {
@@ -1058,6 +1138,7 @@ int wmain(int argc, wchar_t** argv) {
     NoteTemplateTests();
     RecentLaunchTests();
     RecentProjectFolderTests();
+    HubItemTests();
     auto icon = RenderProfileIcon(L"Example", L"", kProfileIconSize);
     Check(icon.size() == kProfileIconSize * kProfileIconSize &&
           std::any_of(icon.begin(), icon.end(), [](UINT32 pixel) { return pixel != 0; }), "shared profile badge rendering");
