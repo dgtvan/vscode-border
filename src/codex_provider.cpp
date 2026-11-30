@@ -483,7 +483,7 @@ std::vector<AiSessionStatus> CodexProvider::LoadStatuses() {
 
     std::set<std::wstring> seen;
     for (const Profile& p : g_config.profiles) {
-        if (p.type != ProfileType::Codex || p.configDir.empty()) continue;
+        if (!p.enabled || p.type != ProfileType::Codex || p.configDir.empty()) continue;
         for (const std::wstring& id : LiveThreadIds(p.configDir)) {
             std::wstring path = RolloutPathFor(p.configDir, id);
             if (path.empty()) continue; // a thread open, but with no turn yet

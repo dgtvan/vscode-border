@@ -761,7 +761,10 @@ void ClaudeProvider::SyncInstallation(bool enabled) {
     // profile since dropped from config.ini, the hooks come out again.
     std::vector<std::wstring> wanted;
     for (const Profile& p : g_config.profiles) {
-        if (p.type != ProfileType::Claude) continue;
+        // A switched-off account is left out of `wanted`, so its hooks come
+        // out the same way a dropped account's do -- nothing of it is
+        // polled while it is off (see assistant_profile.h).
+        if (p.type != ProfileType::Claude || !p.enabled) continue;
         DWORD attrs = GetFileAttributesW(p.configDir.c_str());
         if (attrs == INVALID_FILE_ATTRIBUTES || !(attrs & FILE_ATTRIBUTE_DIRECTORY)) {
             Log(L"claude_provider: Claude profile folder %ls doesn't exist (yet) -- no hooks to sync there",

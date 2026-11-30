@@ -3,7 +3,18 @@
 #include "profile_icon.h"
 
 // Empty ID is None. IDs include provider and normalized folder, independent of slot/name.
+// Only the accounts that are switched on (profile_<n>_enabled, default
+// true): this is what every menu that offers an account to launch as is
+// built from, so a disabled account can't be picked. Recognizing a window
+// already open on one still works -- FindProfile and the name/icon lookups
+// below don't filter -- so nothing already on screen changes when an
+// account is switched off.
 std::vector<std::wstring> ConfiguredProfileIds();
+
+// Whether account `id` is switched on (see ConfiguredProfileIds). True for
+// an unknown id, so a caller that only wants to leave out a disabled
+// account doesn't have to tell the two cases apart.
+bool ProfileEnabled(const std::wstring& id);
 const Profile* FindProfile(const std::wstring& id);
 bool SameProfile(const std::wstring& a, const std::wstring& b);
 std::wstring ProfileConfigDir(const std::wstring& id);
@@ -24,8 +35,10 @@ bool ProfileOfWindow(HWND target, const std::wstring& path, const std::wstring& 
 // app's own launch records live only as long as the window does (see
 // NoteProfileLaunch) -- and it covers folders opened before the app ran, or
 // by VS Code itself. Empty when VS Code has no association for the folder
-// (never opened, or last opened on the default profile) or when the profile
-// it names belongs to no configured account.
+// (never opened, or last opened on the default profile), or when the
+// profile it names belongs to no configured account or to one that is
+// switched off -- this answers a menu item that launches, so it offers only
+// an account a launch may use.
 std::wstring LastProfileForFolder(const std::wstring& folder);
 
 // The configured account whose windows open with VS Code profile `name`

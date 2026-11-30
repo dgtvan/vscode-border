@@ -843,6 +843,7 @@ profile_1_name=Claude Personal
 profile_1_profile_path=%USERPROFILE%\.claude
 profile_1_icon=
 profile_1_color=
+profile_1_enabled=true
 profile_1_ring_badge=true
 profile_1_usage_enabled=true
 profile_1_vscode_profile=Claude Personal
@@ -891,6 +892,17 @@ profile_2_vscode_profile=Codex Personal
   a letter badge; standard provider folders show an icon only when one is
   supplied. `_ring_badge=false` hides only the icon beside the usage rings.
   `_color` is an optional RRGGBB background for that account's rings.
+- **Switching an account off:** `_enabled=false` keeps the account's lines in
+  `config.ini` but takes it out of use, for when you want it back later
+  without retyping it. It disappears from everywhere a launch starts
+  (**Start VS Code**, **Start AI CLI**, **Open in New Window As** and **as
+  Last**, **Reopen As**), shows no usage ring, and nothing of it is polled:
+  no usage is fetched, no hooks are installed in its folder (any already
+  there come out on the next sync), and its own CLI sessions stop driving
+  the [AI status indicator](#ai-status-indicator). A window that is already
+  open on it keeps its name, icon and badge, so nothing on screen changes --
+  switching an account off does not disown its windows. Empty means true,
+  as for the other account toggles. Use **Reload Config** after changing it.
 - **Usage:** `_usage_enabled=false` hides an account's rings while keeping it
   available for launching. `usage_meter_enabled` and
   `usage_meter_refresh_minutes` apply to both providers. None has no rings.
