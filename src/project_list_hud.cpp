@@ -1766,7 +1766,9 @@ static void ShowItemContextMenu(HWND hud, ProjectListHudState* state, int index,
     // "Reopen As" closes this window and opens its folder again as another
     // assistant profile (any configured one but the window's own) -- see
     // vscode_cli.h's CloseAndReopenVSCodeWindows. Left off with no path, or
-    // when there's no other profile.
+    // when there's no other profile. A terminal item has "Open in New
+    // Window As" in its place, which opens its folder in VS Code without
+    // touching the terminal.
     if (!state) return;
     bool loading = entry.loading;
     bool hasPath = !loading && !entry.path.empty();
@@ -1786,7 +1788,10 @@ static void ShowItemContextMenu(HWND hud, ProjectListHudState* state, int index,
     // AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     // Reopen As ids: kReopenAsBase + the configured profile's index.
     // Open in AI CLI ids: kOpenCliBase + the CLI-capable profile's index.
-    const UINT kReopenAsBase = 0x100, kOpenCliBase = 0x200;
+    // Open in New Window As ids (a terminal item only): kOpenAsBase + the
+    // configured profile's index. Decoded back on return below, highest
+    // base first.
+    const UINT kReopenAsBase = 0x100, kOpenCliBase = 0x200, kOpenAsBase = 0x300;
     const std::vector<std::wstring> profiles = ConfiguredProfileIds();
     const std::vector<std::wstring> cliProfiles = AiCliProfileIds();
     if (loading && !profiles.empty()) {
@@ -1808,6 +1813,26 @@ static void ShowItemContextMenu(HWND hud, ProjectListHudState* state, int index,
             AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
         } else {
             DestroyMenu(reopenMenu);
+        }
+    } else if (hasPath && entry.aiTerminal) {
+        // A terminal has no window to reopen as another account, but its
+        // folder can still be opened in VS Code -- and without this item it
+        // could not be, from here: the rest of this menu only ever starts
+        // another CLI session, so a project the hub opened a CLI session in
+        // could be reopened as a CLI session only. This takes the place
+        // "Reopen As" has on a window item, but behaves like "Open in AI
+        // CLI" below: a launch beside the terminal, which is left running,
+        // so every account is listed -- this one's included.
+        if (profiles.empty()) {
+            AppendMenuW(menu, MF_STRING, kOpenAsBase, L"Open in New Window");
+            AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+        } else {
+            HMENU openAsMenu = CreatePopupMenu();
+            for (size_t slot = 0; slot < profiles.size(); slot++) {
+                AppendProfileMenuItem(openAsMenu, kOpenAsBase + (UINT)slot, profiles[slot]);
+            }
+            AppendMenuW(menu, MF_POPUP, (UINT_PTR)openAsMenu, L"Open in New Window As");
+            AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
         }
     }
     // "Open in AI CLI" starts a terminal CLI session for this item's folder
@@ -1847,7 +1872,16 @@ static void ShowItemContextMenu(HWND hud, ProjectListHudState* state, int index,
     SyncItemTooltip(hud, state);   // the menu covers the item; its tooltip shouldn't sit over the menu
     int cmd = TrackPopupMenu(menu, TPM_RETURNCMD, screenPt.x, screenPt.y, 0, hud, nullptr);
     state->contextMenuOpen = false;
-    DestroyMenu(menu); // recursively destroys the Reopen As and Open in AI CLI submenus too
+    DestroyMenu(menu); // recursively destroys the Reopen As, Open in AI CLI and Open in New Window As submenus too
+    if (cmd >= (int)kOpenAsBase) {
+        size_t slot = (size_t)(cmd - (int)kOpenAsBase);
+        if (!profiles.empty() && slot >= profiles.size()) return;
+        const std::wstring profile = profiles.empty() ? std::wstring() : profiles[slot];
+        Log(L"hud item menu: [%ls] -> Open in New Window As [%ls]", entry.label.c_str(),
+            ProfileName(profile).c_str());
+        OpenNewVSCodeWindow(AnyTrackedWindow(state), entry.path, L"hud-item-open-in-new-window", profile);
+        return;
+    }
     if (cmd >= (int)kOpenCliBase) {
         size_t slot = (size_t)(cmd - (int)kOpenCliBase);
         if (!cliProfiles.empty() && slot >= cliProfiles.size()) return;
