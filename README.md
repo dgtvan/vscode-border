@@ -113,6 +113,7 @@ first build):
 | `project_list_opacity_normal` | Project list HUD opacity when no item is hovered: 0 (invisible) - 255 (fully opaque). |
 | `project_list_opacity_hover` | Project list HUD opacity for the currently hovered item: 0 (invisible) - 255 (fully opaque). |
 | `project_list_activate_on_hover` | Temporarily activate the matching VS Code window when hovering a project-list item (`true`/`false`, default `false`). |
+| `recent_folder_count` | How many folders the "+" button's **Recent** submenu lists, 1-50. Folders that no longer exist are left out first, so this is the most it can show. Default `10`. |
 | `label_height` | Label chip height in pixels. |
 | `label_font_size` | Label text font size in points. |
 | `label_text_color` | Label text color: a hex `RRGGBB` color, or `auto` to pick black/white based on contrast against the border color. Default `000000` (black). |
@@ -522,16 +523,17 @@ showed when last seen open (for a git repo that includes the branch), so it
 applies again as long as the folder opens to the same label. Favourites are
 stored in `favourites.ini` next to `config.ini`. Favourites are never opened automatically.
 
-The **Recent** submenu lists the last 10 folders opened, most recent first,
-whether they're open right now or a favourite or not; folders that no longer
-exist are left out. Two sources are merged into that one list:
+The **Recent** submenu lists the last 10 folders opened (`recent_folder_count`
+in `config.ini`, 1-50), most recent first, whether they're open right now or a
+favourite or not; folders that no longer exist are left out. Two sources are merged into that one list:
 
 - **Folders VS Code opened** (stable and Insiders together), from VS Code's
   own records (`workspaceStorage`) -- so it also covers folders opened
   before the app was running, or by VS Code itself.
 - **Folders the hub launched**, from `recents.ini` next to `config.ini` (the
-  last 20, rewritten on every launch, each with the account it was launched
-  as and whether it was a window or a CLI session). This is what makes an [AI CLI
+  last 20, or `recent_folder_count` when that is higher, rewritten on every
+  launch, each with the account it was launched as and whether it was a window
+  or a CLI session). This is what makes an [AI CLI
   launch](#ai-cli-launches) count: VS Code only records a folder once a VS
   Code *window* has it open, so a folder you only ever opened a CLI session
   in would otherwise never appear here. Both launch paths are recorded the

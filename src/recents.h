@@ -31,9 +31,11 @@ struct RecentLaunch {
                                                 // file, which recorded only window launches, also means
 };
 
-// How many launches the file keeps: enough that the last few launches of
-// each path's worth of history survives a menu's worth of other folders,
-// while the file stays small and is rewritten whole on every launch.
+// The floor on how many launches the file keeps: enough that the last few
+// launches of each path's worth of history survives a menu's worth of other
+// folders, while the file stays small and is rewritten whole on every launch.
+// A larger `recent_folder_count` (see config.h) raises it to that, so the
+// menu is never short of folders the store could have supplied.
 const size_t kMaxRecentLaunches = 20;
 
 // The persisted launches, newest first. Folders that no longer exist are
@@ -43,7 +45,7 @@ std::vector<RecentLaunch> LoadRecentLaunches();
 
 // Records `folder` as launched now, as account `profile` and in the way
 // `kind` says, and persists immediately -- moving it to the front if it was
-// already there and dropping the oldest entries past kMaxRecentLaunches. No-op
+// already there and dropping the oldest entries past that limit. No-op
 // for an empty `folder` (an empty VS Code window or a CLI session with no
 // working directory opens no project).
 void RecordRecentLaunch(const std::wstring& folder, const std::wstring& profile = L"",
