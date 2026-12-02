@@ -1132,27 +1132,48 @@ void HubItemTests() {
     Check(ReadFileBytes(GetExeDir() + L"\\hub_items.ini").find("[project-e]=7") != std::string::npos,
           "the remembered colour reaches hub_items.ini itself");
 
-    // The hub saves the order it is showing; the projects that aren't open
-    // right now have to keep their slots, or closing a window would cost
-    // that project its place.
-    SaveHubItemOrder({L"[project-d]", L"[project-a] - main", session, L""});
+    // A window still loading has no settled key yet, so the hub can't list
+    // every open project: the projects the order doesn't mention keep their
+    // slots, each closed one after the project it used to follow, which is
+    // what restores last run's arrangement as windows settle one by one.
+    SaveHubItemOrder({L"[project-d]", L"[project-a] - main", session, L""}, false);
     order = SavedHubItemOrder();
-    Check(order.size() == 5, "the projects that aren't open are kept");
+    Check(order.size() == 5, "the projects that aren't listed are kept");
     Check(std::find(order.begin(), order.end(), std::wstring(L"[project-d]")) <
               std::find(order.begin(), order.end(), std::wstring(L"[project-a] - main")),
           "the open projects take the order they were given");
     Check(order.size() == 5 && order[0] == L"[project-d]", "the first open project heads the order");
     // [project-b] and [project-c] followed [project-a] in the file and are
-    // not open, so they stay behind it rather than taking its new slot.
+    // not listed, so they stay behind it rather than taking its new slot.
     Check(std::find(order.begin(), order.end(), std::wstring(L"[project-a] - main")) <
               std::find(order.begin(), order.end(), std::wstring(L"[project-b]")),
-          "a closed project stays after the project it followed");
+          "while a window is loading an unlisted project stays after the project it followed");
     Check(SavedHubItemColor(L"[project-d]") == 4 && SavedHubItemColor(L"[project-e]") == 7,
           "reordering keeps every project's colour");
 
+    // With every open project listed, the rest are closed: they go behind
+    // the open ones, so opening one again appends its item to the end of
+    // the hub instead of dropping it back into the middle of the list.
+    SaveHubItemOrder({L"[project-d]", L"[project-a] - main"}, true);
+    order = SavedHubItemOrder();
+    Check(order.size() == 5 && order[0] == L"[project-d]" && order[1] == L"[project-a] - main",
+          "the open projects head the order");
+    Check(std::find(order.begin(), order.end(), std::wstring(L"[project-b]")) > order.begin() + 1,
+          "a closed project goes behind every open one");
+    Check(SavedHubItemColor(L"[project-b]") == 5 && SavedHubItemColor(L"[project-e]") == 7,
+          "a closed project keeps its colour");
+    // Opening one of them again: it is listed last, as the hub appends it,
+    // and the ones still closed fall behind it.
+    std::vector<std::wstring> closedTail(order.begin() + 2, order.end());
+    SaveHubItemOrder({L"[project-d]", L"[project-a] - main", closedTail[0]}, true);
+    order = SavedHubItemOrder();
+    Check(order.size() == 5 && order[2] == closedTail[0], "a reopened project keeps the place it was appended to");
+    Check(order[3] == closedTail[1] && order[4] == closedTail[2],
+          "the projects still closed stay behind it, in their own order");
+
     // Two windows on one project (a VS Code window and the CLI terminal in
     // its folder) share one key and must not become two entries.
-    SaveHubItemOrder({L"[project-d]", L"[project-d]", L"[project-a] - main"});
+    SaveHubItemOrder({L"[project-d]", L"[project-d]", L"[project-a] - main"}, true);
     order = SavedHubItemOrder();
     Check(std::count(order.begin(), order.end(), std::wstring(L"[project-d]")) == 1,
           "a project listed twice is stored once");
