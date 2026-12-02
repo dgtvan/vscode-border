@@ -2289,7 +2289,7 @@ static void EndReorderDrag(HWND hwnd, ProjectListHudState* state, int mouseX, in
     order.reserve(state->entries.size());
     for (const ProjectListHudEntry& e : state->entries) order.push_back(e.aliasKey);
     state->manualOrder = order;
-    SaveHubItemOrder(order);
+    SaveHubItemOrder(order, true); // every open project is a hub item, loading ones included
     if (state->dragGhost) ShowWindow(state->dragGhost, SW_HIDE);
     RenderProjectListHud(hwnd, state);
     SetCursor(LoadCursorW(nullptr, ProjectListCursorForPoint(state, mouseX, mouseY)));
@@ -3822,11 +3822,14 @@ void UpdateProjectListHud(HWND hud, const std::vector<ProjectListHudEntry>& entr
     // Remember where the items ended up, so a restart rebuilds this same
     // hub: the order the user dragged them into plus wherever the projects
     // they never dragged were appended. Cheap on the syncs where nothing
-    // moved (see SaveHubItemOrder), which is nearly all of them.
+    // moved (see SaveHubItemOrder), which is nearly all of them. A loading
+    // entry is left out of the order on purpose (its key can still change),
+    // so this is every open project only while none of them is loading --
+    // which is what the second argument tells the store.
     std::vector<std::wstring> displayOrder;
     displayOrder.reserve(settled.size());
     for (const ProjectListHudEntry& e : settled) displayOrder.push_back(e.aliasKey);
-    SaveHubItemOrder(displayOrder);
+    SaveHubItemOrder(displayOrder, loadingEntries.empty());
     state->manualOrder = SavedHubItemOrder();
 
     // Keep a favourite's stored label in sync with its live hub item

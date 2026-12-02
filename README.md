@@ -217,10 +217,14 @@ move it.
 The order is saved, in `hub_items.ini` next to `config.ini`, and applies
 again whenever the same projects are open -- including after the app
 restarts, which used to reshuffle the hub into whatever order the windows
-happened to be tracked in. A project closed while others stay open keeps its
-place: it comes back directly after whichever project it used to follow. The
-file keeps the last 100 projects; a `(no folder)` window is never stored,
-since it has no stable name to store it under.
+happened to be tracked in. A place in that order belongs to the projects
+that are open: closing a window gives up its project's place, so opening
+any project again -- a new one, a favourite, or one from Recent -- appends
+its item to the end of the hub rather than dropping it back into the middle
+of the list. (Across a restart the same projects are open again, so they all
+get their places back.) The file keeps the last 100 projects; a
+`(no folder)` window is never stored, since it has no stable name to store
+it under.
 
 The same file also remembers **which palette colour each project is on**, so
 a project's border and hub item keep their colour across a restart instead

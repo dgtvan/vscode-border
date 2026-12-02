@@ -48,9 +48,18 @@ bool HubItemColorClaimed(int colorIndex);
 void SaveHubItemColor(const std::wstring& key, int colorIndex);
 
 // Stores `keys` as the display order, keeping each project's remembered
-// colour. Projects in the file that aren't in `keys` -- ones not open right
-// now -- keep their slots as closely as the new order allows rather than
-// being dropped, so closing and reopening a project puts it back where it
-// was. Persists immediately, and does nothing when the result is what the
-// file already says. Empty and session keys are ignored.
-void SaveHubItemOrder(const std::vector<std::wstring>& keys);
+// colour.
+//
+// `allOpenProjectsListed` says whether `keys` is every project open right
+// now. When it is, a project in the file that `keys` doesn't mention is
+// closed: it keeps its colour but goes behind every open project, so
+// opening it again puts its item at the end of the hub rather than back in
+// the middle of the list. When it isn't -- some window is still loading, so
+// its project has no settled key yet (see ProjectListHudEntry::loading) --
+// the stored slots are left as they are, which is what lets the projects
+// that were open last run restore into their remembered places as their
+// windows settle one by one.
+//
+// Persists immediately, and does nothing when the result is what the file
+// already says. Empty and session keys are ignored.
+void SaveHubItemOrder(const std::vector<std::wstring>& keys, bool allOpenProjectsListed);

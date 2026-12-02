@@ -145,7 +145,7 @@ void SaveHubItemColor(const std::wstring& key, int colorIndex) {
     LogDiag(L"hub items: [%ls] remembered on palette colour %d", key.c_str(), colorIndex);
 }
 
-void SaveHubItemOrder(const std::vector<std::wstring>& keys) {
+void SaveHubItemOrder(const std::vector<std::wstring>& keys, bool allOpenProjectsListed) {
     EnsureLoaded();
 
     // The projects open now, in the order the hub shows them, each keeping
@@ -163,19 +163,31 @@ void SaveHubItemOrder(const std::vector<std::wstring>& keys) {
         merged.push_back({key, known == g_items.end() ? -1 : known->colorIndex});
     }
 
-    // Then the projects that aren't open right now, each put back directly
-    // after the project it used to follow -- so closing a window doesn't
-    // cost that project its place, and reopening it puts it back among the
-    // same neighbours. Walking the stored list in order and following the
-    // open projects' new positions is what keeps a run of closed projects
-    // together, and in their own order, wherever their neighbour has moved
-    // to.
-    size_t at = 0; // where the next closed project goes
+    // Then the projects the hub isn't showing, which keep their colour but
+    // not their place: behind every open project, in the order they were
+    // stored in. That is what makes opening a project -- a new one, a
+    // favourite, or one from Recent that this file still remembers -- append
+    // its item to the end of the hub, since the stored order no longer has a
+    // slot for it among the open ones.
+    //
+    // Unless some window is still loading (allOpenProjectsListed false): its
+    // project is open but has no settled key yet, so it would be demoted
+    // here for being absent and would then appear at the end instead of
+    // where it was left. While that is the case every stored project keeps
+    // its slot, each closed one directly after the project it used to
+    // follow. Walking the stored list in order and following the open
+    // projects' new positions is what keeps a run of them together, and in
+    // their own order, wherever their neighbour has moved to.
+    size_t at = 0; // where the next project that isn't open goes
     for (const HubItem& item : g_items) {
         auto live = std::find_if(merged.begin(), merged.end(),
                                  [&](const HubItem& kept) { return SameKey(kept.key, item.key); });
         if (live != merged.end()) {
             at = (size_t)(live - merged.begin()) + 1;
+            continue;
+        }
+        if (allOpenProjectsListed) {
+            merged.push_back(item);
             continue;
         }
         at = std::min(at, merged.size());
