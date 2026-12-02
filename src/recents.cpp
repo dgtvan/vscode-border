@@ -1,5 +1,6 @@
 #include "recents.h"
 
+#include "config.h"
 #include "file_util.h"
 #include "logger.h"
 #include "text_util.h"
@@ -136,7 +137,11 @@ void RecordRecentLaunch(const std::wstring& folder, const std::wstring& profile,
                              [&](const RecentLaunch& r) { return ToLowerCopy(r.path) == key; });
     g_recents.erase(it, g_recents.end());
     g_recents.insert(g_recents.begin(), {path, NowFileTime(), profile, kind});
-    if (g_recents.size() > kMaxRecentLaunches) g_recents.resize(kMaxRecentLaunches);
+    // The menu can be configured to show more folders than the store's own
+    // floor keeps, so keep at least that many (see config.h's
+    // recentFolderCount).
+    size_t cap = std::max(kMaxRecentLaunches, (size_t)std::max(0, g_config.recentFolderCount));
+    if (g_recents.size() > cap) g_recents.resize(cap);
     SaveAll(g_recents);
     LogDiag(L"recents: recorded [%ls] as %ls (%zu kept)", path.c_str(),
             kind == LaunchKind::AiCliSession ? L"an AI CLI session" : L"a window", g_recents.size());

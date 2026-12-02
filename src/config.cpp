@@ -85,6 +85,10 @@ Config LoadConfig(const std::wstring& path) {
             cfg.projectListOpacityHover = std::min(255, std::max(0, atoi(val.c_str())));
         } else if (key == "project_list_activate_on_hover") {
             cfg.projectListActivateOnHover = (val == "1" || _stricmp(val.c_str(), "true") == 0);
+        } else if (key == "recent_folder_count") {
+            // One at least (an empty submenu would be a dead end) and 50 at
+            // most -- the menu is a popup, not a list to scroll.
+            cfg.recentFolderCount = std::min(50, std::max(1, atoi(val.c_str())));
         } else if (key == "label_height") {
             cfg.labelHeight = std::max(0, atoi(val.c_str()));
         } else if (key == "label_font_size") {
@@ -169,11 +173,11 @@ Config LoadConfig(const std::wstring& path) {
         providersJoined += p;
     }
 
-    Log(L"config: loaded thickness=%d opacity=%d rescan_ms=%d show_label=%d show_project_list=%d project_list_fixed_match_taskbar=%d project_list_opacity_normal=%d project_list_opacity_hover=%d project_list_activate_on_hover=%d label_height=%d label_font_size=%d label_text_color_auto=%d label_text_color=%06X label_alias_format=[%ls] verbose_logging=%d colors=%zu ai_indicator_enabled=%d ai_indicator_provider=%hs usage_meter_enabled=%d usage_meter_refresh_minutes=%d ai_cli_terminal=%ls ai_cli_track_terminals=%d",
+    Log(L"config: loaded thickness=%d opacity=%d rescan_ms=%d show_label=%d show_project_list=%d project_list_fixed_match_taskbar=%d project_list_opacity_normal=%d project_list_opacity_hover=%d project_list_activate_on_hover=%d recent_folder_count=%d label_height=%d label_font_size=%d label_text_color_auto=%d label_text_color=%06X label_alias_format=[%ls] verbose_logging=%d colors=%zu ai_indicator_enabled=%d ai_indicator_provider=%hs usage_meter_enabled=%d usage_meter_refresh_minutes=%d ai_cli_terminal=%ls ai_cli_track_terminals=%d",
         cfg.thickness, cfg.opacity, cfg.rescanIntervalMs, cfg.showLabel, cfg.showProjectList,
         cfg.projectListFixedMatchTaskbar,
         cfg.projectListOpacityNormal, cfg.projectListOpacityHover, cfg.projectListActivateOnHover,
-        cfg.labelHeight, cfg.labelFontSize,
+        cfg.recentFolderCount, cfg.labelHeight, cfg.labelFontSize,
         cfg.labelTextColorAuto, (unsigned)((GetRValue(cfg.labelTextColor) << 16) | (GetGValue(cfg.labelTextColor) << 8) | GetBValue(cfg.labelTextColor)),
         cfg.labelAliasFormat.c_str(), cfg.verboseLogging, cfg.palette.size(), cfg.aiIndicatorEnabled, providersJoined.c_str(),
         cfg.usageMeterEnabled, cfg.usageMeterRefreshMinutes,

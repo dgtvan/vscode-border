@@ -46,6 +46,10 @@ struct Config {
     int projectListOpacityNormal = 255;
     int projectListOpacityHover = 255;
     bool projectListActivateOnHover = false;
+    // How many folders the "+" button's "Recent" submenu lists (see
+    // recents.h's RecentProjectFolders). Folders that no longer exist are
+    // filtered out first, so this is the most it can show, not a guarantee.
+    int recentFolderCount = 10;
     bool verboseLogging = false; // logs every WinEvent + overlay sync decision for tracked windows
     std::vector<COLORREF> palette;
 

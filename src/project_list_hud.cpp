@@ -2005,7 +2005,8 @@ static LastOpen LastOpenForFolder(const std::wstring& folder) {
 // their names and icons in slot order, with the first account bolded.
 // Without any accounts, a plain item opens a window without an assistant.
 // Then, after a separator, a "Recent" submenu
-// holding the last kRecentFolderCount folders opened that still exist --
+// holding the last `recent_folder_count` (10 by default) folders opened
+// that still exist --
 // the ones VS Code recorded and the ones this app launched, merged by
 // recents.h's RecentProjectFolders -- most recent first, open or not,
 // favourite or not -- and, after another separator, a "Favourites"
@@ -2028,7 +2029,7 @@ static LastOpen LastOpenForFolder(const std::wstring& folder) {
 // isn't currently open as a hub item -- ShowItemContextMenu's own "Remove
 // from Favourites" only reaches a favourite while it's a live entry.
 static void ShowNewWindowButtonMenu(HWND hud, ProjectListHudState* state, POINT screenPt) {
-    const size_t kRecentFolderCount = 10;
+    const size_t recentFolderCount = (size_t)std::max(1, g_config.recentFolderCount);
     std::vector<FavouriteProject> favourites = LoadFavourites();
     const std::vector<std::wstring> profiles = ConfiguredProfileIds();
     const std::vector<std::wstring> cliProfiles = AiCliProfileIds();
@@ -2058,7 +2059,7 @@ static void ShowNewWindowButtonMenu(HWND hud, ProjectListHudState* state, POINT 
     // folder (FolderAliasKey), so an alias set on any of them is the same one.
     std::vector<FavouriteProject> projects = favourites;
     const size_t favouriteCount = projects.size();
-    for (const std::wstring& path : RecentProjectFolders(kRecentFolderCount)) {
+    for (const std::wstring& path : RecentProjectFolders(recentFolderCount)) {
         std::wstring aliasKey;
         for (const ProjectListHudEntry& e : state->entries) {
             if (!e.loading && _wcsicmp(e.path.c_str(), path.c_str()) == 0) {

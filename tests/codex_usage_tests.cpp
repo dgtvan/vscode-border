@@ -128,6 +128,10 @@ void ConfigTests(const std::wstring& dir) {
     SetEnvironmentVariableW(L"VSCODE_BORDER_USAGE_TEST_ROOT", dir.c_str());
     WriteFileBytes(path, "");
     Check(LoadConfig(path).profiles.empty(), "missing profile configuration means no assistant");
+    WriteFileBytes(path, "recent_folder_count=999\n");
+    Check(LoadConfig(path).recentFolderCount == 50, "recent_folder_count is capped at fifty");
+    WriteFileBytes(path, "recent_folder_count=0\n");
+    Check(LoadConfig(path).recentFolderCount == 1, "recent_folder_count never drops below one");
     WriteFileBytes(path,
         "usage_meter_refresh_minutes=99\nprofile_1_type=cOdEx\nprofile_1_name=First\n"
         "profile_1_profile_path=%VSCODE_BORDER_USAGE_TEST_ROOT%/profile-a/\n"
@@ -143,6 +147,7 @@ void ConfigTests(const std::wstring& dir) {
         "profile_10_usage_enabled=false\n");
     auto cfg = LoadConfig(path);
     Check(cfg.profiles.size() == 3 && cfg.usageMeterRefreshMinutes == 60, "only explicit valid account slots are active");
+    Check(cfg.recentFolderCount == 10, "the Recent submenu lists ten folders when the key is absent");
     const auto& p = cfg.profiles[0];
     Check(p.type == ProfileType::Codex && p.name == L"First" && p.configDir == dir + L"\\profile-a" &&
           p.hasColor && p.color == RGB(0x12, 0x3A, 0xBC) && p.icon == L"icons/test.png" && !p.ringBadge,
@@ -1016,6 +1021,16 @@ void RecentLaunchTests() {
     Check(LastLaunchForFolder(L"D:\\Work\\example-web", last) && last.kind == LaunchKind::AiCliSession &&
               last.profile.empty(),
           "a CLI session with no account keeps its kind");
+
+    // A Recent submenu configured larger than the store's floor must not be
+    // served a store that keeps fewer folders than it asks for.
+    Config wide;
+    wide.recentFolderCount = 35;
+    Config restore = g_config;
+    g_config = wide;
+    for (int i = 0; i < 40; i++) RecordRecentLaunch(L"D:\\Work\\wide-" + std::to_wstring(i));
+    Check(LoadRecentLaunches().size() == 35, "a larger recent_folder_count raises what the store keeps");
+    g_config = restore;
 
     for (int i = 0; i < (int)kMaxRecentLaunches; i++) {
         RecordRecentLaunch(L"D:\\Work\\filler-" + std::to_wstring(i));
