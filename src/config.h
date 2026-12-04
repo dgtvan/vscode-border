@@ -16,6 +16,23 @@ enum class AiCliTerminal { Auto, WindowsTerminal, Cmd };
 struct Profile {
     ProfileType type = ProfileType::None;
     std::wstring name, path, configDir, icon;
+    // What other programs call this account by, and what they are told it
+    // is for -- all three are read only by the CLI (see cli_profiles.h) and
+    // change nothing about how the app behaves.
+    //
+    // `key` is the account's public handle: a short slug the user chooses
+    // (`work`, `personal`). It exists because the internal ID is
+    // provider-plus-account-folder, so using that as a CLI argument would
+    // put a local path in another program's configuration and break the
+    // moment the folder moved. Empty falls back to `slot:<n>` (see
+    // cli_profiles.h's ProfileHandle).
+    std::wstring key;
+    // One line of prose for a human or an agent choosing between accounts
+    // ("work repos, company org access"), and machine-matchable labels
+    // (`work`, `personal`, `writing`). Both are free text: the app never
+    // interprets them, it only reports them.
+    std::wstring purpose;
+    std::vector<std::wstring> tags;
     std::wstring vscodeProfile; // VS Code's own profile to open this account's windows with
                                 // (code --profile), empty for none -- see vscode_profiles.h
     bool hasColor = false;

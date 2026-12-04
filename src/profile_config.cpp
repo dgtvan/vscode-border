@@ -78,6 +78,46 @@ std::wstring ProfileId(const Profile& p) {
     return id;
 }
 
+std::wstring NormalizeProfileKey(const std::wstring& key, int slot) {
+    std::wstring trimmed = key;
+    while (!trimmed.empty() && iswspace(trimmed.front())) trimmed.erase(trimmed.begin());
+    while (!trimmed.empty() && iswspace(trimmed.back())) trimmed.pop_back();
+    if (trimmed.empty()) return L"";
+    // Letters, digits, dash and underscore only, and never "slot:<n>"'s
+    // shape: a key is a command-line argument and the one other thing
+    // `--profile` accepts, so anything that could be mistaken for a path,
+    // for a quoted string, or for a slot selector is refused outright
+    // rather than silently mangled.
+    bool valid = trimmed.size() <= 32;
+    for (wchar_t c : trimmed)
+        valid = valid && (iswalnum(c) || c == L'-' || c == L'_') && c < 128;
+    if (!valid) {
+        LogWarn(L"config: profile_%d_key [%ls] isn't 1-32 characters of a-z, 0-9, '-' or '_'; ignoring it", slot,
+                trimmed.c_str());
+        return L"";
+    }
+    std::transform(trimmed.begin(), trimmed.end(), trimmed.begin(), ::towlower);
+    return trimmed;
+}
+
+std::vector<std::wstring> SplitProfileTags(const std::wstring& value) {
+    std::vector<std::wstring> tags;
+    size_t start = 0;
+    while (start <= value.size()) {
+        size_t comma = value.find(L',', start);
+        std::wstring tag = value.substr(start, comma == std::wstring::npos ? std::wstring::npos : comma - start);
+        while (!tag.empty() && iswspace(tag.front())) tag.erase(tag.begin());
+        while (!tag.empty() && iswspace(tag.back())) tag.pop_back();
+        std::transform(tag.begin(), tag.end(), tag.begin(), ::towlower);
+        bool duplicate = false;
+        for (const std::wstring& seen : tags) duplicate = duplicate || seen == tag;
+        if (!tag.empty() && !duplicate) tags.push_back(tag);
+        if (comma == std::wstring::npos) break;
+        start = comma + 1;
+    }
+    return tags;
+}
+
 void ReadProfileConfig(const std::string& content, Config& cfg) {
     Fields fields = Read(content);
     for (const auto& entry : fields) {
@@ -89,7 +129,8 @@ void ReadProfileConfig(const std::string& content, Config& cfg) {
         if (end == start || slot < 1 || slot > kMaxProfiles ||
             (field != "type" && field != "name" && field != "profile_path" && field != "icon" &&
              field != "color" && field != "ring_badge" && field != "usage_enabled" &&
-             field != "enabled" && field != "vscode_profile"))
+             field != "enabled" && field != "vscode_profile" && field != "key" &&
+             field != "purpose" && field != "tags"))
             LogWarn(L"config: unknown profile key [%hs]", entry.first.c_str());
     }
     for (int i = 1; i <= kMaxProfiles; ++i) {
@@ -117,6 +158,9 @@ void ReadProfileConfig(const std::string& content, Config& cfg) {
         p.name = Utf8ToWide(fields[prefix + "name"]);
         p.icon = Utf8ToWide(fields[prefix + "icon"]);
         p.vscodeProfile = Utf8ToWide(fields[prefix + "vscode_profile"]);
+        p.key = NormalizeProfileKey(Utf8ToWide(fields[prefix + "key"]), i);
+        p.purpose = Utf8ToWide(fields[prefix + "purpose"]);
+        p.tags = SplitProfileTags(Utf8ToWide(fields[prefix + "tags"]));
         p.enabled = DefaultEnabled(fields[prefix + "enabled"]);
         p.ringBadge = DefaultEnabled(fields[prefix + "ring_badge"]);
         p.usageEnabled = DefaultEnabled(fields[prefix + "usage_enabled"]);
@@ -129,8 +173,16 @@ void ReadProfileConfig(const std::string& content, Config& cfg) {
                 p.color = RGB((n >> 16) & 255, (n >> 8) & 255, n & 255);
             } else LogWarn(L"config: profile_%d_color isn't RRGGBB; ignoring it", i);
         }
-        Log(L"config: profile %d: type=%ls folder=[%ls] enabled=%d usage=%d vscode_profile=[%ls]", i,
-            ProfileTypeName(p.type), p.configDir.c_str(), p.enabled, p.usageEnabled, p.vscodeProfile.c_str());
+        // A key that another slot already took would make `--profile <key>`
+        // ambiguous, so the later slot keeps none and answers to slot:<n>.
+        for (const auto& q : cfg.profiles) {
+            if (p.key.empty() || !Same(q.key, p.key)) continue;
+            LogWarn(L"config: profile_%d_key [%ls] is already profile_%d's; ignoring it", i, p.key.c_str(), q.slot);
+            p.key.clear();
+        }
+        Log(L"config: profile %d: type=%ls folder=[%ls] enabled=%d usage=%d vscode_profile=[%ls] key=[%ls]", i,
+            ProfileTypeName(p.type), p.configDir.c_str(), p.enabled, p.usageEnabled, p.vscodeProfile.c_str(),
+            p.key.c_str());
         cfg.profiles.push_back(p);
     }
 }

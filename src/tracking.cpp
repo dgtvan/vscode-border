@@ -379,6 +379,37 @@ void ShowWindowLabelContextMenu(HWND target, POINT screenPt, const RECT& labelRe
     ShowProjectItemMenuForWindow(g_projectListHud, MakeHudEntry(target, tracked->second, {}), screenPt, labelRect);
 }
 
+// Every session every enabled, implemented provider currently reports,
+// stamped with which provider reported it -- which is what keeps a window's
+// indicator to its own assistant (see ComputeAiStatus). Empty when the
+// indicator is switched off: the scan is skipped entirely then, not just
+// suppressed visually. A configured provider id that isn't implemented yet
+// (e.g. "copilot" today) is silently skipped -- GetAiProvider returns
+// nullptr for it.
+static std::vector<AiSessionStatus> LoadReportedAiSessions() {
+    std::vector<AiSessionStatus> sessions;
+    if (!g_config.aiIndicatorEnabled) return sessions;
+    for (const std::string& id : g_config.aiIndicatorProviders) {
+        AiProvider* provider = GetAiProvider(id);
+        if (!provider) continue;
+        std::vector<AiSessionStatus> reported = provider->LoadStatuses();
+        for (AiSessionStatus& session : reported) session.provider = id;
+        sessions.insert(sessions.end(), reported.begin(), reported.end());
+    }
+    return sessions;
+}
+
+std::vector<ProjectListHudEntry> GetTrackedWindowSummaries() {
+    std::vector<AiSessionStatus> aiSessions = LoadReportedAiSessions();
+    std::vector<ProjectListHudEntry> entries;
+    for (auto& kv : g_tracked) {
+        if (!IsWindow(kv.first)) continue;
+        kv.second.label = ResolveAlias(kv.second.aliasKey, kv.second.rawLabel);
+        entries.push_back(MakeHudEntry(kv.first, kv.second, aiSessions));
+    }
+    return entries;
+}
+
 static void SyncProjectListHud() {
     if (!g_projectListHud) return;
     // Before the early-outs below: the reserved band follows the config,
@@ -392,22 +423,7 @@ static void SyncProjectListHud() {
         return;
     }
 
-    // Skip every provider's status scan entirely when the feature is off,
-    // not just visually suppress the result. Each configured provider id
-    // that isn't implemented yet (e.g. "copilot" today) is silently
-    // skipped here -- GetAiProvider returns nullptr for it. Each session is
-    // stamped with the provider that reported it, which is what keeps a
-    // window's indicator to its own assistant (see ComputeAiStatus).
-    std::vector<AiSessionStatus> aiSessions;
-    if (g_config.aiIndicatorEnabled) {
-        for (const std::string& id : g_config.aiIndicatorProviders) {
-            AiProvider* provider = GetAiProvider(id);
-            if (!provider) continue;
-            std::vector<AiSessionStatus> s = provider->LoadStatuses();
-            for (AiSessionStatus& session : s) session.provider = id;
-            aiSessions.insert(aiSessions.end(), s.begin(), s.end());
-        }
-    }
+    std::vector<AiSessionStatus> aiSessions = LoadReportedAiSessions();
 
     // No early-out on an empty g_tracked: with every VS Code window closed
     // the hub stays up as just its new-window button, which is the one
