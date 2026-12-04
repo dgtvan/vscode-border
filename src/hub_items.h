@@ -55,7 +55,9 @@ void SaveHubItemColor(const std::wstring& key, int colorIndex);
 // closed: it keeps its colour but goes behind every open project, so
 // opening it again puts its item at the end of the hub rather than back in
 // the middle of the list. When it isn't -- some window is still loading, so
-// its project has no settled key yet (see ProjectListHudEntry::loading) --
+// its project has no settled key yet (see ProjectListHudEntry::loading), or
+// the app is still finding the windows that were already open when it
+// started (see project_list_hud.h's UpdateProjectListHud) --
 // the stored slots are left as they are, which is what lets the projects
 // that were open last run restore into their remembered places as their
 // windows settle one by one.
