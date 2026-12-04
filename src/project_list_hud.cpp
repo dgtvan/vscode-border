@@ -3774,7 +3774,7 @@ static void ApplyManualOrder(std::vector<ProjectListHudEntry>& entries, const st
 }
 
 void UpdateProjectListHud(HWND hud, const std::vector<ProjectListHudEntry>& entries,
-                          const ProjectListHudStyle& style) {
+                          const ProjectListHudStyle& style, bool allProjectsDiscovered) {
     // An empty list is a valid hub as long as the new-window button is on:
     // that button alone is what's left when every VS Code window is closed,
     // and it's how the user opens one again. Only a hub with nothing at all
@@ -3824,12 +3824,14 @@ void UpdateProjectListHud(HWND hud, const std::vector<ProjectListHudEntry>& entr
     // they never dragged were appended. Cheap on the syncs where nothing
     // moved (see SaveHubItemOrder), which is nearly all of them. A loading
     // entry is left out of the order on purpose (its key can still change),
-    // so this is every open project only while none of them is loading --
-    // which is what the second argument tells the store.
+    // so this is every open project only while none of them is loading and
+    // the app has found every window that was already open
+    // (`allProjectsDiscovered`) -- which is what the second argument tells
+    // the store.
     std::vector<std::wstring> displayOrder;
     displayOrder.reserve(settled.size());
     for (const ProjectListHudEntry& e : settled) displayOrder.push_back(e.aliasKey);
-    SaveHubItemOrder(displayOrder, loadingEntries.empty());
+    SaveHubItemOrder(displayOrder, loadingEntries.empty() && allProjectsDiscovered);
     state->manualOrder = SavedHubItemOrder();
 
     // Keep a favourite's stored label in sync with its live hub item

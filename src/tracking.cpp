@@ -38,6 +38,12 @@ static HWND g_projectListHud = nullptr;
 // with everything shown.
 static bool g_overlaysHidden = false;
 
+// False until the first RescanAllWindows has enumerated the desktop, i.e.
+// while the windows that were already open are still being adopted one by
+// one. Everything that asks "is this project closed?" has to wait for it:
+// before that, a project can simply not have been reached yet.
+static bool g_initialScanDone = false;
+
 const UINT_PTR kForegroundPollTimerId = 2;
 static const UINT kForegroundPollIntervalMs = 50;
 
@@ -471,7 +477,7 @@ static void SyncProjectListHud() {
     style.newWindowButtonColor = g_config.palette[PeekNextColorIndex() % g_config.palette.size()];
 
     style.usageRings = BuildProfileUsageRings();
-    UpdateProjectListHud(g_projectListHud, entries, style);
+    UpdateProjectListHud(g_projectListHud, entries, style, g_initialScanDone);
 }
 
 void RefreshProjectListHud() {
@@ -586,10 +592,27 @@ static void FreeColorIndex(int idx) {
 // launched in its folder, see ai_terminal.h), and the second keeps what it
 // was allocated. Nothing is written back in that case either -- the two
 // would otherwise overwrite each other's memory on every title change.
+//
+// Two *different* projects remembered on one colour are a different matter,
+// and do happen: the palette holds ten colours and the store remembers up to
+// a hundred projects. Whichever of them is adopted first used to keep the
+// colour and the other was given a fresh one from a per-run random offset,
+// without writing it down -- so the loser was a different colour after every
+// restart, and which one lost depended on the order the windows happened to
+// be adopted in. The loser now records what it was given, which settles the
+// collision once instead of re-deciding it on every start.
+static bool ColorHeldByAnotherProject(int colorIndex, const std::wstring& aliasKey) {
+    for (const auto& kv : g_tracked) {
+        if (kv.second.colorIndex == colorIndex && kv.second.colorKey != aliasKey) return true;
+    }
+    return false;
+}
+
 static int AllocateColorIndexFor(const std::wstring& aliasKey) {
     bool storable = !aliasKey.empty() && !IsSessionAliasKey(aliasKey);
     int saved = storable ? SavedHubItemColor(aliasKey) : -1;
-    if (saved >= 0 && saved < (int)g_config.palette.size()) {
+    bool savedUsable = saved >= 0 && saved < (int)g_config.palette.size();
+    if (savedUsable) {
         if (g_colorInUse.size() != g_config.palette.size()) g_colorInUse.assign(g_config.palette.size(), false);
         if (!g_colorInUse[saved]) {
             g_colorInUse[saved] = true;
@@ -597,10 +620,12 @@ static int AllocateColorIndexFor(const std::wstring& aliasKey) {
         }
     }
     int idx = AllocateColorIndex();
-    // Only when the project has nothing usable remembered -- it is new here,
-    // or the palette has since been shortened. A project whose remembered
-    // colour was simply taken keeps that memory for next time.
-    if (storable && (saved < 0 || saved >= (int)g_config.palette.size())) SaveHubItemColor(aliasKey, idx);
+    // Written down when the project has nothing usable remembered (it is new
+    // here, or the palette has since been shortened), and when another
+    // project is sitting on the colour it remembers. Not when the holder is
+    // this same project's other window, which keeps its memory untouched.
+    bool lostToAnotherProject = savedUsable && ColorHeldByAnotherProject(saved, aliasKey);
+    if (storable && (!savedUsable || lostToAnotherProject)) SaveHubItemColor(aliasKey, idx);
     return idx;
 }
 
@@ -1008,6 +1033,13 @@ static void CheckOverlayPlacement(HWND target, TrackedWindow& tw) {
 void RescanAllWindows() {
     LogMonitorLayoutIfChanged();
     EnumWindows(EnumWindowsProc, 0);
+    // Every window that was already open has now been seen at least once,
+    // so from here on a project the hub isn't showing really is closed.
+    // Until this point it isn't: each window is adopted and synced
+    // separately inside the enumeration above, so a sync in the middle of
+    // it sees only part of what is open (see project_list_hud.h's
+    // UpdateProjectListHud).
+    g_initialScanDone = true;
 
     std::vector<HWND> stale;
     for (auto& kv : g_tracked) {

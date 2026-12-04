@@ -1439,6 +1439,34 @@ void HubItemTests() {
     Check(std::count(order.begin(), order.end(), std::wstring(L"[project-d]")) == 1,
           "a project listed twice is stored once");
 
+    // The app restarting with windows already open. Each of those windows is
+    // adopted separately, so the hub saves the order several times while it
+    // can still see only some of them. Those partial saves must leave the
+    // stored arrangement exactly as it was -- the hub rebuilds the order it
+    // was left in, not the order the windows happened to be adopted in.
+    std::vector<std::wstring> base = SavedHubItemOrder();
+    Check(base.size() == 5, "the stored arrangement to restore has five projects");
+    for (size_t adopted = 1; adopted <= base.size(); adopted++) {
+        // What the hub shows at that point: the projects reached so far, in
+        // the stored order (ApplyManualOrder puts them there).
+        std::vector<std::wstring> shown(base.begin(), base.begin() + (ptrdiff_t)adopted);
+        SaveHubItemOrder(shown, false);
+    }
+    Check(SavedHubItemOrder() == base, "adopting the windows one by one restores the order untouched");
+    SaveHubItemOrder(base, true); // the first scan is done and every project is open
+    Check(SavedHubItemOrder() == base, "the first honest save after startup changes nothing either");
+
+    // Why that flag has to be honest: claiming the full list while only one
+    // project has been reached is what used to rebuild the hub in adoption
+    // order -- every project not yet adopted counts as closed and is demoted
+    // behind the one that was.
+    SaveHubItemOrder({base[4]}, true);
+    std::vector<std::wstring> demoted = SavedHubItemOrder();
+    Check(demoted.size() == 5 && demoted[0] == base[4] && demoted[1] == base[0],
+          "a project left out of a full listing is demoted behind the ones in it");
+    SaveHubItemOrder(base, true);
+    Check(SavedHubItemOrder() == base, "and the arrangement is restored for the checks below");
+
     for (int i = 0; i < (int)kMaxHubItems + 10; i++) {
         SaveHubItemColor(L"[filler-" + std::to_wstring(i) + L"]", i % 6);
     }

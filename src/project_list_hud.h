@@ -139,8 +139,17 @@ void SetProjectListHudDocked(HWND hud, bool docked, int rowHeight, bool matchTas
 // hub_items.h) and applies to those projects whenever they are open again,
 // including after the app restarts. An item can be dropped
 // anywhere in the list.
+//
+// `allProjectsDiscovered` says whether `entries` can be read as every
+// project open right now. It is false until the app has finished its first
+// scan of the desktop: the windows that were already open are adopted one
+// by one, and a project whose window has not been reached yet is open but
+// absent from `entries`. Saving the order then would treat it as closed and
+// demote it (see hub_items.h's SaveHubItemOrder), which rebuilt the hub in
+// the order the windows happened to be adopted in rather than the order it
+// was left in.
 void UpdateProjectListHud(HWND hud, const std::vector<ProjectListHudEntry>& entries,
-                          const ProjectListHudStyle& style);
+                          const ProjectListHudStyle& style, bool allProjectsDiscovered);
 
 // Opens the hub's per-project context menu -- the same one a right-click on
 // a hub item gives -- for a right-click somewhere else: today, on a VS Code
