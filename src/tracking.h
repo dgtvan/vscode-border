@@ -1,5 +1,6 @@
 #pragma once
 
+#include "project_list_hud.h"
 #include "vscode_cli.h"
 
 #include <windows.h>
@@ -78,6 +79,17 @@ std::vector<HWND> GetTrackedWindows();
 // (see worktree_resolver.h's ResolveFolderPath) has `reopen` false; one
 // with no folder open reopens empty.
 std::vector<ReopenWindow> GetReopenableWindows();
+
+// Everything the hub shows for each tracked window -- its folder, the
+// account it runs, its assistant's status -- for a caller that wants the
+// same view without drawing it: the CLI's `windows list` and `focus` (see
+// cli_server.cpp). Includes hub-launched AI CLI terminals, told apart by
+// `aiTerminal`, since "what is open right now" means both.
+//
+// Each call re-reads every provider's reported sessions, exactly as a hub
+// sync does, so the AI status is current rather than whatever the last
+// repaint happened to compute.
+std::vector<ProjectListHudEntry> GetTrackedWindowSummaries();
 
 // Per-window state as this app last computed it, for the tray menu's
 // Capture Diagnostic Snapshot (see diagnostic_snapshot.h) -- the snapshot

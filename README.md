@@ -35,10 +35,12 @@ Requires the WinLibs MinGW-w64 g++ toolchain (installed via
 powershell -ExecutionPolicy Bypass -File build.ps1
 ```
 
-Produces `bin\vscode_border.exe` (statically linked -- no MinGW runtime DLLs
-needed) and copies the default `config.ini` into `bin\` if one isn't already
-there. Use `build.ps1 -OutputName vscode_border.unified.exe` to stage a build
-while the current executable is running.
+Produces `bin\vscode_border.exe` and `bin\vscb.exe` (both statically
+linked -- no MinGW runtime DLLs needed) and copies the default `config.ini` into
+`bin\` if one isn't already there. Use `build.ps1 -OutputName
+vscode_border.unified.exe` to stage a build while the current executable is
+running, and `build.ps1 -Targets Cli` (or `-Targets App`) to build just one of
+the two.
 
 ## Run
 
@@ -1048,6 +1050,45 @@ Claude Code keeps `.claude.json` inside the selected folder whenever
 `%USERPROFILE%\.claude\.claude.json` before opening windows as that account.
 The app warns if this setup is incomplete.
 
+## The CLI: `vscb.exe`
+
+`bin\vscb.exe` lets another program drive the app: ask which assistant
+accounts are configured and what each is for, then have a working directory
+opened as one of them.
+
+```powershell
+vscb profiles list
+vscb open D:\Src\thing --profile work --mode window
+```
+
+`vscb describe --json` returns the commands, the field meanings, the exit codes
+and the accounts in one document -- enough for a program (or an agent picking an
+account for a task) that has never seen this CLI.
+
+Three `config.ini` keys per account slot exist only for this, and change nothing
+about how the app behaves:
+
+```ini
+profile_1_key=work
+profile_1_purpose=Work repos: company org access, internal packages
+profile_1_tags=work,repos,private
+```
+
+`_key` is the short handle `--profile` takes (an account without one answers to
+`slot:<n>`). `_purpose` and `_tags` are free text the app only reports, and the
+only thing that says what an account is for.
+
+A launch made this way is the same launch the tray or hub menu makes: the app
+performs it, so the window gets its border, its hub item and its account badge,
+and counts towards **Recent**. Every command needs the app running; `vscb` exits
+with code 3 when it isn't. An account that is switched off is refused, exactly as
+the menus refuse it.
+
+[docs/CLI.md](docs/CLI.md) is the integration guide: how to invoke it, the exit
+codes, every command's exact JSON response, worked examples in PowerShell and
+Python, the rules an integrator needs to know, and the design decisions behind
+it all. `vscb describe --json` is the machine-readable form of the same thing.
+
 ### Claude usage rings
 
 Each configured Claude account with usage enabled gets an outer weekly ring
@@ -1242,6 +1283,14 @@ to pick up worktrees created after the app started.
   checklists](#note-checklists) above). Knows only about the text box, not the popover or the hub.
 - `src/note_template.*`, `src/note_template_editor.*` -- reusable note bodies and the tray editor
   that manages them.
+- `src/cli_protocol.*` -- the wire format `vscb.exe` and the app share: the request/reply framing, the
+  per-user pipe name, and the JSON writer (see [the CLI](#the-cli-vscbexe) above).
+- `src/cli_profiles.*` -- naming an assistant account from a command line, and the account listing in
+  both renderings. Reads `g_config` and nothing else, which is what lets the test suite cover it.
+- `src/cli_server.*` -- the named-pipe server other programs drive the app through: serves on a worker
+  thread, runs each request on the UI thread.
+- `src/cli/main.cpp` -- `vscb.exe` itself: parses a command line into one request, prints the reply,
+  exits with the app's status code. Linked as its own console-subsystem exe.
 - `src/ai_provider.h` -- abstract interface an AI coding assistant integration implements (install/remove its
   config, read back its reported status, manual clear) -- see "AI status indicator" above.
 - `src/claude_provider.*` -- Claude Code's `AiProvider` implementation: installs/removes its hook

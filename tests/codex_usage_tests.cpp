@@ -1,5 +1,7 @@
 #include "codex_usage.h"
 #include "assistant_profile.h"
+#include "cli_profiles.h"
+#include "cli_protocol.h"
 #include "label_alias.h"
 #include "note_editing.h"
 #include "note_template.h"
@@ -760,6 +762,193 @@ void ExternalEvidenceTests() {
 // Hub item notes (see project_note.h). GetExeDir() is this test exe's own
 // throwaway directory, so notes.ini / note_popover.ini here are the test's
 // files, not the app's.
+// --- CLI (docs/CLI.md) ---------------------------------------------------
+//
+// The console client and the app share one wire format and one set of
+// payload builders, so both sides are covered by exercising those here --
+// no pipe, no desktop and no VS Code install needed. What is deliberately
+// NOT covered: the pipe transport itself and the launches it ends in, which
+// need the running app (see docs/CLI.md's "What the tests cover").
+
+void CliProtocolTests() {
+    CliRequest request;
+    request.verb = L"open";
+    // A value holding the delimiters the format itself uses, plus a path
+    // and non-ASCII text: all of it has to survive the round trip, since a
+    // folder name or a purpose string can contain any of it.
+    request.Set(L"folder", L"D:\\Src\\caf\xE9 \"x\"");
+    request.Set(L"purpose", L"line one\nline two\\ttail\r");
+    request.Set(L"mode", L"cli");
+    CliRequest decoded;
+    Check(DecodeCliRequest(EncodeCliRequest(request), decoded), "a request survives encoding");
+    Check(decoded.verb == L"open" && decoded.Get(L"folder") == request.Get(L"folder") &&
+          decoded.Get(L"purpose") == request.Get(L"purpose") && decoded.Get(L"mode") == L"cli",
+          "every request field survives encoding, delimiters included");
+    Check(decoded.args.size() == 3, "an escaped newline in a value doesn't forge extra fields");
+    Check(decoded.Flag(L"mode") && !decoded.Flag(L"missing"), "a flag is present-and-not-false");
+    Check(!DecodeCliRequest("verb=ping\n", decoded), "a request with no version is refused");
+    Check(!DecodeCliRequest("version=0\nverb=ping\n", decoded), "a request from another protocol version is refused");
+    Check(!DecodeCliRequest("version=1\n", decoded), "a request with no verb is refused");
+
+    CliResponse response;
+    response.json = "{\"a\": 1}";
+    // Braces, blank lines and a trailing newline in the text part: the
+    // length prefix is what keeps them out of the JSON's way.
+    response.text = "line\n\n{not json}\n";
+    CliResponse back;
+    Check(DecodeCliResponse(EncodeCliResponse(response), back) && back.code == kCliOk &&
+          back.json == response.json && back.text == response.text,
+          "an ok reply keeps its JSON and its text apart");
+    response.code = kCliNoProfile;
+    response.message = L"no such account \"x\"\nsecond line";
+    Check(DecodeCliResponse(EncodeCliResponse(response), back) && back.code == kCliNoProfile &&
+          back.message == response.message, "an error reply carries its code and its whole message");
+    Check(!DecodeCliResponse("ok\n", back), "a reply cut off before its body is refused");
+    Check(!DecodeCliResponse("ok\n9999\n{}", back), "a reply claiming more JSON than it sent is refused");
+    Check(!DecodeCliResponse("something else\n0\n", back), "a reply with an unknown status line is refused");
+
+    Check(JsonString(L"a\"b\\c") == "\"a\\\"b\\\\c\"", "JSON quotes quotes and backslashes");
+    Check(JsonString(L"a\tb\nc") == "\"a\\tb\\nc\"", "JSON escapes tabs and newlines");
+    Check(JsonString(std::wstring(L"a") + wchar_t(1)) == "\"a\\u0001\"", "JSON escapes control characters");
+    Check(JsonString(L"caf\xE9") == "\"caf\xC3\xA9\"", "JSON strings go out as UTF-8");
+    Check(JsonObject({JsonField(L"a", L"1"), JsonRaw(L"b", "2")}) == "{\"a\": \"1\", \"b\": 2}",
+          "an object separates its members without a trailing comma");
+    Check(JsonObject({}) == "{}" && JsonArray({}) == "[]", "an empty object and array are still valid JSON");
+    Check(CliPipeName().rfind(L"\\\\.\\pipe\\vscode_border.cli.", 0) == 0, "the pipe name is per-user");
+
+    // A folder argument is resolved in the *caller's* working directory.
+    // The app's own directory is wherever it was started from, so leaving
+    // a relative path for it to resolve would land somewhere else entirely.
+    wchar_t here[MAX_PATH] = {};
+    GetCurrentDirectoryW(MAX_PATH, here);
+    Check(CliAbsolutePath(L".") == here, "a relative folder resolves against the caller's directory");
+    Check(CliAbsolutePath(L"").empty(), "no folder stays no folder");
+    Check(CliAbsolutePath(L"C:\\Temp\\") == L"C:\\Temp" &&
+          CliAbsolutePath(L"C:/Temp") == L"C:\\Temp",
+          "a folder is normalised: forward slashes and a trailing separator");
+    Check(CliAbsolutePath(L"C:\\") == L"C:\\", "a drive root keeps its separator");
+}
+
+void CliConfigTests(const std::wstring& dir) {
+    Check(NormalizeProfileKey(L"  Work_1-a  ", 1) == L"work_1-a", "a key is trimmed and lowercased");
+    Check(NormalizeProfileKey(L"", 1).empty(), "no key configured means no key");
+    Check(NormalizeProfileKey(L"has space", 1).empty() && NormalizeProfileKey(L"slot:2", 1).empty() &&
+          NormalizeProfileKey(L"D:\\path", 1).empty() && NormalizeProfileKey(L"caf\xE9", 1).empty(),
+          "a key that could be read as something else is refused");
+    Check(NormalizeProfileKey(std::wstring(33, L'a'), 1).empty() &&
+          NormalizeProfileKey(std::wstring(32, L'a'), 1).size() == 32, "a key is at most 32 characters");
+
+    std::vector<std::wstring> tags = SplitProfileTags(L" Work , private,, work , ");
+    Check(tags.size() == 2 && tags[0] == L"work" && tags[1] == L"private",
+          "tags are split, lowercased, and stripped of blanks and duplicates");
+    Check(SplitProfileTags(L"").empty(), "no tags configured means no tags");
+
+    std::wstring path = dir + L"\\cli-config-test.ini";
+    SetEnvironmentVariableW(L"VSCODE_BORDER_USAGE_TEST_ROOT", dir.c_str());
+    WriteFileBytes(path,
+        "profile_1_type=Claude\nprofile_1_name=Work\nprofile_1_key=Work\n"
+        "profile_1_profile_path=%VSCODE_BORDER_USAGE_TEST_ROOT%/cli-a\n"
+        "profile_1_purpose=Work repos\nprofile_1_tags=work, Private\n"
+        "profile_2_type=Codex\nprofile_2_key=work\n"
+        "profile_2_profile_path=%VSCODE_BORDER_USAGE_TEST_ROOT%/cli-b\n"
+        "profile_3_type=Claude\nprofile_3_key=bad key\nprofile_3_enabled=false\n"
+        "profile_3_profile_path=%VSCODE_BORDER_USAGE_TEST_ROOT%/cli-c\n");
+    Config cfg = LoadConfig(path);
+    Check(cfg.profiles.size() == 3, "the three test accounts loaded");
+    Check(cfg.profiles[0].key == L"work" && cfg.profiles[0].purpose == L"Work repos" &&
+          cfg.profiles[0].tags.size() == 2 && cfg.profiles[0].tags[1] == L"private",
+          "key, purpose and tags are read from config.ini");
+    Check(cfg.profiles[1].key.empty(), "a key another slot already took is dropped, not shared");
+    Check(cfg.profiles[2].key.empty(), "an invalid key leaves the account with none");
+    Check(ProfileHandle(cfg.profiles[0]) == L"work" && ProfileHandle(cfg.profiles[1]) == L"slot:2",
+          "an account with no key answers to its slot");
+}
+
+void CliSelectorTests() {
+    std::vector<Profile> saved = g_config.profiles;
+    Profile work, personal, off, twin;
+    work.type = ProfileType::Claude; work.configDir = L"C:\\cli-work"; work.slot = 1;
+    work.key = L"work"; work.name = L"Shared"; work.purpose = L"Work repos"; work.tags = {L"work"};
+    personal.type = ProfileType::Codex; personal.configDir = L"C:\\cli-personal"; personal.slot = 2;
+    personal.name = L"Personal";
+    off = work; off.configDir = L"C:\\cli-off"; off.slot = 3; off.key = L"paused"; off.name = L"Paused";
+    off.enabled = false;
+    twin = personal; twin.configDir = L"C:\\cli-twin"; twin.slot = 4; twin.name = L"Shared";
+    g_config.profiles = {work, personal, off, twin};
+
+    std::wstring id, error;
+    Check(ResolveProfileSelector(L"", id, error) == kCliOk && id.empty(), "no account named means None");
+    Check(ResolveProfileSelector(L"NONE", id, error) == kCliOk && id.empty(), "\"none\" means None");
+    Check(ResolveProfileSelector(L" work ", id, error) == kCliOk && id == ProfileId(work), "a key names its account");
+    Check(ResolveProfileSelector(L"WORK", id, error) == kCliOk && id == ProfileId(work), "a key ignores case");
+    Check(ResolveProfileSelector(L"slot:2", id, error) == kCliOk && id == ProfileId(personal),
+          "slot:<n> names the account in that slot");
+    Check(ResolveProfileSelector(L"personal", id, error) == kCliOk && id == ProfileId(personal),
+          "a configured name names its account");
+    Check(ResolveProfileSelector(ProfileId(personal), id, error) == kCliOk && id == ProfileId(personal),
+          "the internal id still names its account");
+    // "Shared" is both work's name and twin's; work's *key* is what makes
+    // it reachable, so a bare "Shared" must resolve to neither.
+    Check(ResolveProfileSelector(L"Shared", id, error) == kCliNoProfile && id.empty() &&
+          error.find(L"more than one") != std::wstring::npos, "a name two accounts share resolves to neither");
+    Check(ResolveProfileSelector(L"paused", id, error) == kCliNoProfile && id.empty() &&
+          error.find(L"switched off") != std::wstring::npos, "a switched-off account is refused, not used");
+    Check(ResolveProfileSelector(L"nosuch", id, error) == kCliNoProfile && id.empty() && !error.empty(),
+          "an unknown account is refused with a reason");
+    g_config.profiles = saved;
+}
+
+void CliPayloadTests() {
+    std::vector<Profile> saved = g_config.profiles;
+    Profile work, off;
+    work.type = ProfileType::Claude; work.configDir = L"C:\\cli-json-work"; work.slot = 1;
+    work.key = L"work"; work.name = L"Work"; work.purpose = L"Work repos \"and\" more";
+    work.tags = {L"work", L"private"};
+    off = work; off.configDir = L"C:\\cli-json-off"; off.slot = 2; off.key = L"paused"; off.name = L"Paused";
+    off.purpose = L""; off.tags = {}; off.enabled = false;
+    g_config.profiles = {work, off};
+
+    std::string json = CliProfilesJson(false, false);
+    Check(json.find("\"handle\": \"work\"") != std::string::npos &&
+          json.find("\"purpose\": \"Work repos \\\"and\\\" more\"") != std::string::npos &&
+          json.find("\"tags\": [\"work\", \"private\"]") != std::string::npos,
+          "the account listing reports the handle, purpose and tags");
+    Check(json.find("\"type\": \"Claude\"") != std::string::npos &&
+          json.find("\"enabled\": false") != std::string::npos &&
+          json.find("\"has_cli\": true") != std::string::npos,
+          "the account listing reports type, enablement and CLI support");
+    Check(json.find("cli-json-work") == std::string::npos && json.find("\"account_folder\"") == std::string::npos,
+          "no account folder is reported unless it was asked for");
+    Check(CliProfilesJson(false, true).find("\"account_folder\": \"C:\\\\cli-json-work\"") != std::string::npos,
+          "--include-paths reports the account folder");
+    Check(CliProfilesJson(true, false).find("paused") == std::string::npos,
+          "--enabled-only leaves out switched-off accounts");
+    Check(CliDescribeJson(false).find("\"commands\"") != std::string::npos &&
+          CliDescribeJson(false).find("\"fields\"") != std::string::npos &&
+          CliDescribeJson(false).find("\"handle\": \"work\"") != std::string::npos,
+          "describe carries the commands, the fields and the accounts in one answer");
+
+    // Every command's usage line has to appear whole: it is the syntax a
+    // reader is there for, and it was once padded into a fixed column wide
+    // enough to truncate the longest two.
+    std::wstring described = CliDescribeText();
+    Check(described.find(L"vscb profiles list [--json] [--enabled-only] [--include-paths]") != std::wstring::npos &&
+          described.find(L"vscb open <folder> [--profile <selector>] [--mode window|cli|both]") != std::wstring::npos,
+          "describe spells out every command's usage without truncating it");
+
+    std::wstring text = CliProfilesText(false);
+    Check(text.find(L"HANDLE") != std::wstring::npos && text.find(L"work") != std::wstring::npos &&
+          text.find(L"(switched off)") != std::wstring::npos,
+          "the human listing shows every account and marks the switched-off ones");
+    Check(CliProfileText(off).find(L"(none set)") != std::wstring::npos,
+          "an account with no purpose says so rather than showing a blank");
+    g_config.profiles.clear();
+    Check(CliProfilesText(false).find(L"no assistant accounts are configured") != std::wstring::npos,
+          "an empty configuration explains itself instead of printing an empty table");
+    Check(CliProfilesJson(false, false) == "{\"profiles\": []}", "an empty configuration is still valid JSON");
+    g_config.profiles = saved;
+}
+
 void ProjectNoteTests() {
     const std::wstring key = L"[project-a] - D:\\Work\\example-service";
     const std::wstring other = L"[project-b]";
@@ -1201,6 +1390,10 @@ int wmain(int argc, wchar_t** argv) {
     CodexStatusTests(dir);
     VSCodeProfileTests();
     ExternalEvidenceTests();
+    CliProtocolTests();
+    CliConfigTests(dir);
+    CliSelectorTests();
+    CliPayloadTests();
     ProjectNoteTests();
     NoteChecklistTests();
     NoteTemplateTests();

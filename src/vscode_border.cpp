@@ -37,6 +37,9 @@
 //   claude_usage.*      - Claude session/weekly usage per assistant profile, for the hub's usage rings
 //   codex_usage.*       - Codex account usage rings, queried through a short-lived app-server
 //   vscode_installs.*   - VS Code's install, as last seen, for opening windows once none is open
+//   cli_protocol.*      - the wire format shared with the console client (vscb.exe)
+//   cli_profiles.*      - naming an assistant account from a command line; the accounts as JSON
+//   cli_server.*        - the named-pipe server other programs drive this app through
 
 #include <windows.h>
 #include <shellapi.h>
@@ -49,6 +52,7 @@
 #include "assistant_profile.h"
 #include "claude_provider.h"
 #include "claude_usage.h"
+#include "cli_server.h"
 #include "codex_usage.h"
 #include "config.h"
 #include "diagnostic_snapshot.h"
@@ -77,6 +81,10 @@ static HINSTANCE g_hInstance = nullptr;
 static const UINT WM_APP_TRAYICON = WM_APP + 1;
 static const UINT WM_APP_CLAUDE_USAGE = WM_APP + 2; // a usage worker has a new result (see claude_usage.h)
 static const UINT WM_APP_CODEX_USAGE = WM_APP + 3;
+// One post per CLI request, from the pipe server's worker thread -- the
+// request itself runs here, on the UI thread, because everything it calls
+// into is single-threaded (see cli_server.h).
+static const UINT WM_APP_CLI_REQUEST = WM_APP + 4;
 static const UINT ID_TRAY_RELOAD = 1;
 static const UINT ID_TRAY_OPEN_CONFIG = 2;
 static const UINT ID_TRAY_OPEN_LOG_FOLDER = 3;
@@ -283,6 +291,7 @@ static void CaptureSnapshotAndNotify() {
 }
 
 static void CleanupAndQuit(HWND hwnd) {
+    CliServerStop();
     CloseNoteTemplateEditor();
     StopCodexUsageMonitor();
     StopClaudeUsageMonitor();
@@ -319,6 +328,10 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             ProcessClaudeUsageResults();
             RefreshProjectListHud();
             UpdateTrayIconWarningState();
+            return 0;
+        case WM_APP_CLI_REQUEST:
+            CliServerHandleRequest(lParam);
+            UpdateTrayIconWarningState(); // a refused or failed request warns
             return 0;
         case WM_COMMAND:
             if (LOWORD(wParam) == ID_TRAY_EXIT) {
@@ -450,6 +463,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR, int) {
     SyncCodexUsageMonitor(hwnd, WM_APP_CODEX_USAGE);
 
     Log(L"=== startup ===");
+    CliServerStart(hwnd, WM_APP_CLI_REQUEST);
     AddTrayIcon(hwnd);
     RescanAllWindows();
     Log(L"initial rescan complete, tracked=%zu", TrackedWindowCount());
