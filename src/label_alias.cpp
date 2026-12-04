@@ -5,6 +5,8 @@
 
 #include <cwchar>
 #include <map>
+#include <utility>
+#include <vector>
 
 namespace {
 
@@ -92,6 +94,13 @@ void SetAlias(const std::wstring& key, const std::wstring& alias) {
     if (alias.empty()) aliases.erase(key);
     else aliases[key] = alias;
     if (!session) SaveAll(g_aliases);
+}
+
+std::vector<std::pair<std::wstring, std::wstring>> AllPersistedAliases() {
+    EnsureLoaded();
+    // g_aliases is a std::map, so this comes out in alias-key order -- the
+    // same order the file itself is written in (see SaveAll).
+    return {g_aliases.begin(), g_aliases.end()};
 }
 
 void ForgetSessionAlias(const std::wstring& key) {

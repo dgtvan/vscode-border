@@ -15,6 +15,7 @@
 #include "codex_usage_protocol.h"
 #include "codex_provider.h"
 #include "vscode_profiles.h"
+#include "worktree_resolver.h"
 #include "json_scan.h"
 #include "file_util.h"
 #include "profile_icon.h"
@@ -933,8 +934,14 @@ void CliPayloadTests() {
     // enough to truncate the longest two.
     std::wstring described = CliDescribeText();
     Check(described.find(L"vscb profiles list [--json] [--enabled-only] [--include-paths]") != std::wstring::npos &&
-          described.find(L"vscb open <folder> [--profile <selector>] [--mode window|cli|both]") != std::wstring::npos,
+          described.find(L"vscb open <folder> [--profile <selector>] [--mode window|cli|both] [--alias <alias>]") !=
+              std::wstring::npos &&
+          described.find(L"vscb alias set <folder> <alias> [--json]") != std::wstring::npos,
           "describe spells out every command's usage without truncating it");
+    Check(CliDescribeJson(false).find("\"alias_key\"") != std::string::npos &&
+          CliDescribeJson(false).find("\"previous\"") != std::string::npos &&
+          CliDescribeJson(false).find("alias set") != std::string::npos,
+          "describe documents the alias commands and the fields they report");
 
     std::wstring text = CliProfilesText(false);
     Check(text.find(L"HANDLE") != std::wstring::npos && text.find(L"work") != std::wstring::npos &&
@@ -947,6 +954,71 @@ void CliPayloadTests() {
           "an empty configuration explains itself instead of printing an empty table");
     Check(CliProfilesJson(false, false) == "{\"profiles\": []}", "an empty configuration is still valid JSON");
     g_config.profiles = saved;
+}
+
+// What `vscb alias set` is allowed to be given, and the two pieces of the
+// app it leans on: the key a folder's project is filed under (which the
+// server works out with FolderAliasKey, exactly as a hub-launched terminal
+// does), and the alias store's own listing. The verbs themselves need the
+// running app's window state, so they are exercised over the real pipe
+// instead -- see docs/CLI.md's Part 5.
+void CliAliasTests(const std::wstring& dir) {
+    std::wstring alias, error;
+    Check(NormalizeCliAlias(L"  Task 42  ", alias, error) && alias == L"Task 42" && error.empty(),
+          "an alias is trimmed and otherwise left as the caller wrote it");
+    Check(NormalizeCliAlias(L"caf\xE9 \x2014 r\xE9""dige", alias, error) && alias == L"caf\xE9 \x2014 r\xE9""dige",
+          "an alias keeps spaces and non-ASCII text, like one typed into the hub");
+    Check(!NormalizeCliAlias(L"", alias, error) && alias.empty() && error.find(L"alias clear") != std::wstring::npos,
+          "an empty alias is refused and points at the command that removes one");
+    Check(!NormalizeCliAlias(L"   \t ", alias, error) && alias.empty(),
+          "whitespace alone is as empty as nothing at all");
+    Check(!NormalizeCliAlias(L"two\nlines", alias, error) && !NormalizeCliAlias(L"a\tb", alias, error) &&
+          error.find(L"control characters") != std::wstring::npos,
+          "a newline or tab is refused: the label chip and the alias file are both one line");
+    Check(NormalizeCliAlias(std::wstring(kCliAliasMaxChars, L'a'), alias, error) &&
+          alias.size() == kCliAliasMaxChars &&
+          !NormalizeCliAlias(std::wstring(kCliAliasMaxChars + 1, L'a'), alias, error),
+          "an alias is at most kCliAliasMaxChars characters");
+
+    // The key `alias set` files under, for a folder that is not in a git
+    // checkout: its own leaf name, which is the label a window on it would
+    // carry (see worktree_resolver.h's FolderAliasKey). Built under the
+    // system temp folder, not the test directory -- that one sits inside
+    // this repo's own checkout, which is the next case.
+    wchar_t temp[MAX_PATH] = {};
+    GetTempPathW(MAX_PATH, temp);
+    std::wstring folder = std::wstring(temp) + L"alias-folder-test";
+    CreateDirectoryW(folder.c_str(), nullptr);
+    std::wstring key = FolderAliasKey(folder);
+    Check(key == L"alias-folder-test", "a plain folder's project is keyed by the folder's own name");
+
+    // A folder inside a git checkout is keyed by the checkout, not by
+    // itself: "<repo> - <branch>". So aliasing a subfolder of a repo names
+    // the whole project, which is what the hub shows for it anyway.
+    std::wstring insideRepo = FolderAliasKey(dir);
+    Check(insideRepo.find(L" - ") != std::wstring::npos && insideRepo != dir.substr(dir.rfind(L'\\') + 1),
+          "a folder inside a git checkout is keyed by the repo and branch, not the folder");
+
+    Check(ResolveAlias(key, L"fallback") == L"fallback", "a project with no alias reads back its raw label");
+    SetAlias(key, L"Task 42");
+    Check(ResolveAlias(key, L"fallback") == L"Task 42", "an alias set for that key is what the label resolves to");
+
+    SetAlias(L"other-project - main", L"Something Else");
+    SetAlias(SessionAliasKey(99), L"Scratch Window");
+    std::vector<std::pair<std::wstring, std::wstring>> all = AllPersistedAliases();
+    Check(all.size() == 2 && all[0].first == L"alias-folder-test" && all[0].second == L"Task 42" &&
+          all[1].first == L"other-project - main",
+          "the listing reports every saved alias in key order");
+    Check(std::none_of(all.begin(), all.end(),
+                       [](const std::pair<std::wstring, std::wstring>& e) { return e.second == L"Scratch Window"; }),
+          "a session alias is left out: nothing outside the app can name its window");
+
+    SetAlias(key, L"");
+    SetAlias(L"other-project - main", L"");
+    ForgetSessionAlias(SessionAliasKey(99));
+    Check(AllPersistedAliases().empty() && ResolveAlias(key, L"fallback") == L"fallback",
+          "clearing an alias removes it from the store and from the label");
+    RemoveDirectoryW(folder.c_str());
 }
 
 void ProjectNoteTests() {
@@ -1394,6 +1466,7 @@ int wmain(int argc, wchar_t** argv) {
     CliConfigTests(dir);
     CliSelectorTests();
     CliPayloadTests();
+    CliAliasTests(dir);
     ProjectNoteTests();
     NoteChecklistTests();
     NoteTemplateTests();

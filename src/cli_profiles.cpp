@@ -64,9 +64,15 @@ const CommandDoc kCommands[] = {
     {L"profiles get", L"One account, named the same way --profile names it.",
      L"vscb profiles get <selector> [--json] [--include-paths]"},
     {L"open", L"Opens a working directory as a given account: a VS Code window, an AI CLI session, or both.",
-     L"vscb open <folder> [--profile <selector>] [--mode window|cli|both] [--json]"},
+     L"vscb open <folder> [--profile <selector>] [--mode window|cli|both] [--alias <alias>] [--json]"},
     {L"focus", L"Brings the window already open on a folder to the front instead of opening another.",
      L"vscb focus <folder> [--json]"},
+    {L"alias set", L"Names a folder's project, as the hub's own right-click > Set Alias does.",
+     L"vscb alias set <folder> <alias> [--json]"},
+    {L"alias clear", L"Removes a folder's alias, so its label goes back to \"repo - branch\".",
+     L"vscb alias clear <folder> [--json]"},
+    {L"alias list", L"Every alias the app has saved, with the project each one names.",
+     L"vscb alias list [--json]"},
     {L"windows list", L"What is open now: each tracked window's folder, account and assistant status.",
      L"vscb windows list [--json]"},
     {L"recents list", L"The folders this app has opened, newest first.", L"vscb recents list [--json] [--max <n>]"},
@@ -103,6 +109,14 @@ std::string FieldsJson() {
                        L"both percents null means the first read hasn't come back yet."},
         {L"ai_status", L"The assistant's state in that window: working, attention, waiting, or none."},
         {L"kind", L"window for a VS Code window, cli for a terminal running an AI CLI session."},
+        {L"label", L"What the app shows for a window: its alias when one is set, otherwise raw_label."},
+        {L"raw_label", L"The label the window would carry with no alias set: \"repo - branch\", or the folder's name."},
+        {L"alias", L"The name the user (or a caller of alias set) gave this project, empty when none is set."},
+        {L"alias_key", L"What an alias is filed under -- the raw label, so it follows the project rather than "
+                       L"the window, and the VS Code window and the AI CLI terminal on one folder share it. It "
+                       L"carries the git branch, so switching branch means a different key and no alias."},
+        {L"previous", L"alias set: the alias that was in place before this call, empty when there was none. "
+                      L"Keep it if you mean to put the user's own alias back."},
     };
     std::vector<std::string> items;
     for (const auto& pair : pairs) items.push_back(JsonField(pair[0], pair[1]));
@@ -161,6 +175,31 @@ int ResolveProfileSelector(const std::wstring& selector, std::wstring& outId, st
     return kCliOk;
 }
 
+bool NormalizeCliAlias(const std::wstring& raw, std::wstring& outAlias, std::wstring& outError) {
+    outAlias.clear();
+    outError.clear();
+    std::wstring alias = raw;
+    while (!alias.empty() && iswspace(alias.front())) alias.erase(alias.begin());
+    while (!alias.empty() && iswspace(alias.back())) alias.pop_back();
+    if (alias.empty()) {
+        outError = L"an empty alias says nothing; `vscb alias clear <folder>` is how an alias is removed";
+        return false;
+    }
+    for (wchar_t c : alias) {
+        // Tabs and newlines included: the hub chip and the border's label
+        // are one line each, and label_aliases.ini is line-based.
+        if (c >= 0x20 && c != 0x7F) continue;
+        outError = L"an alias can't contain control characters, tabs or newlines";
+        return false;
+    }
+    if (alias.size() > kCliAliasMaxChars) {
+        outError = L"an alias is at most " + std::to_wstring(kCliAliasMaxChars) + L" characters";
+        return false;
+    }
+    outAlias = alias;
+    return true;
+}
+
 std::string CliProfileJson(const Profile& profile, bool includePaths) {
     std::wstring id = ProfileId(profile);
     std::vector<std::string> tags;
@@ -200,8 +239,8 @@ std::string CliDescribeJson(bool includePaths) {
     return JsonObject({
         JsonField(L"protocol_version", kCliProtocolVersion),
         JsonField(L"summary",
-                  L"Controls vscode-border: lists the assistant accounts it is configured with and opens a folder "
-                  L"in a VS Code window or an AI CLI session as one of them."),
+                  L"Controls vscode-border: lists the assistant accounts it is configured with, opens a folder "
+                  L"in a VS Code window or an AI CLI session as one of them, and names the projects it shows."),
         JsonField(L"choosing",
                   L"Pick an account by reading each one's purpose and tags, then pass its handle to "
                   L"`vscb open <folder> --profile <handle>`. An account with enabled=false cannot be used."),

@@ -4,14 +4,15 @@
 
 #include <string>
 
-// The read-only half of the CLI (see docs/CLI.md): naming an assistant
-// account from a command line, and reporting the configured accounts as
-// JSON so another program can choose between them.
+// The half of the CLI (see docs/CLI.md) that needs nothing from the running
+// app: naming an assistant account from a command line, checking an alias a
+// caller asked for, and reporting the configured accounts as JSON so
+// another program can choose between them.
 //
 // Separate from cli_server.cpp because none of this needs the running app's
 // window state -- it reads `g_config` and nothing else, which is what lets
-// the regression suite exercise selector resolution and the JSON shape
-// without a desktop, a message loop or a VS Code install.
+// the regression suite exercise selector resolution, alias checking and the
+// JSON shape without a desktop, a message loop or a VS Code install.
 
 // What `--profile` calls account `profile`: its `key`, or `slot:<n>` when it
 // has none. Never its internal ID, which is an account folder path.
@@ -28,6 +29,21 @@ std::wstring ProfileHandle(const Profile& profile);
 // configured but switched off, since the menus won't offer one either and a
 // CLI that quietly ignored `profile_<n>_enabled` would be a way around it.
 int ResolveProfileSelector(const std::wstring& selector, std::wstring& outId, std::wstring& outError);
+
+// The alias `raw` asks for, trimmed, in `outAlias` -- or false with
+// `outError` set to a line fit to print. Rejected: nothing but whitespace
+// (an alias that says nothing; `alias clear` is how one is removed), any
+// control character (the label chip is one line, and the alias file is
+// line-based), and more than kCliAliasMaxChars characters.
+//
+// Anything else a person could type into the hub's own alias box is
+// accepted, including spaces and non-ASCII text: a CLI-set alias and a
+// hand-set one have to mean the same thing. The length cap is the one place
+// this is stricter than the hub -- a person typing one sees the result
+// immediately and a program does not, and a very long alias makes the hub
+// chip and the CLI's own LABEL column useless.
+const size_t kCliAliasMaxChars = 64;
+bool NormalizeCliAlias(const std::wstring& raw, std::wstring& outAlias, std::wstring& outError);
 
 // Every configured account as a JSON array, in slot order -- what
 // `vscb profiles list` returns. `enabledOnly` leaves out the switched-off
