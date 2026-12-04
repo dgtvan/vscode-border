@@ -1,6 +1,8 @@
 #pragma once
 
 #include <string>
+#include <utility>
+#include <vector>
 
 // Aliases (and the project list HUD's drag order) are keyed by a
 // window's *alias key*: normally its
@@ -39,6 +41,13 @@ std::wstring FindAliasKey(const std::wstring& alias);
 // away. A non-session key is also persisted immediately to
 // label_aliases.ini next to config.ini.
 void SetAlias(const std::wstring& key, const std::wstring& alias);
+
+// Every alias saved in label_aliases.ini, as (alias key, alias) pairs in
+// alias-key order -- what the CLI's `alias list` reports (see
+// cli_server.cpp). Session aliases are deliberately left out: one belongs
+// to a single window with no folder open, so nothing outside this process
+// can name it, and it is gone when that window closes.
+std::vector<std::pair<std::wstring, std::wstring>> AllPersistedAliases();
 
 // Drops any session alias for `key` -- called when its window is untracked.
 void ForgetSessionAlias(const std::wstring& key);

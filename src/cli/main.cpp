@@ -56,8 +56,11 @@ const wchar_t* kUsage =
     L"  vscb profiles list [--json]                 the assistant accounts and what each is for\n"
     L"  vscb profiles get <account> [--json]        one account\n"
     L"  vscb open <folder> [--profile <account>]    open a working directory as that account\n"
-    L"                     [--mode window|cli|both]\n"
+    L"                     [--mode window|cli|both] [--alias <alias>]\n"
     L"  vscb focus <folder>                         bring the window already on that folder forward\n"
+    L"  vscb alias set <folder> <alias>             name that folder's project, as the hub's menu does\n"
+    L"  vscb alias clear <folder>                   drop its alias, back to \"repo - branch\"\n"
+    L"  vscb alias list [--json]                    every alias the app has saved\n"
     L"  vscb windows list [--json]                  what is open now, and each assistant's status\n"
     L"  vscb recents list [--json] [--max <n>]      folders this app has opened, newest first\n"
     L"  vscb ping [--json]                          whether the app is running\n"
@@ -66,6 +69,7 @@ const wchar_t* kUsage =
     L"  --json             print the machine-readable answer instead of the human one\n"
     L"  --enabled-only     profiles list: leave out accounts that are switched off\n"
     L"  --include-paths    also report account folders, which are left out by default\n"
+    L"  --alias <alias>    open, alias set: the name to show for that folder's project\n"
     L"  --timeout <secs>   how long to wait for the app (default 15)\n"
     L"\n"
     L"An account is named by its handle (`vscb profiles list` shows them), by its name, by\n"
@@ -113,10 +117,10 @@ int wmain(int argc, wchar_t** argv) {
         if (argument == L"--json") options.json = true;
         else if (argument == L"--enabled-only") request.Set(L"enabled_only", L"1");
         else if (argument == L"--include-paths") request.Set(L"include_paths", L"1");
-        // The four that take a value all pass it straight through under
+        // The five that take a value all pass it straight through under
         // the flag's own name, which is the request field's name too.
         else if (argument == L"--profile" || argument == L"--mode" || argument == L"--max" ||
-                 argument == L"--folder") {
+                 argument == L"--folder" || argument == L"--alias") {
             std::wstring given;
             if (!value(argument.c_str(), given)) return kCliUsage;
             // A folder is resolved here, not in the app: the app's working
@@ -145,7 +149,7 @@ int wmain(int argc, wchar_t** argv) {
     auto positional = [&](size_t index) { return words.size() > index ? words[index] : std::wstring(); };
     if (first == L"ping" || first == L"describe") {
         request.verb = first;
-    } else if (first == L"profiles" || first == L"windows" || first == L"recents") {
+    } else if (first == L"profiles" || first == L"windows" || first == L"recents" || first == L"alias") {
         if (second.empty()) { Err(first + L" needs a subcommand; `vscb --help` lists them"); return kCliUsage; }
         request.verb = first + L"." + second;
         if (request.verb == L"profiles.get" && !request.Has(L"profile")) {
@@ -154,6 +158,25 @@ int wmain(int argc, wchar_t** argv) {
                 return kCliUsage;
             }
             request.Set(L"profile", positional(2));
+        }
+        // `alias set <folder> <alias>` and `alias clear <folder>`: the
+        // folder is resolved here like every other folder argument (see
+        // CliAbsolutePath), and the alias goes through untouched for the
+        // app to check, so one set of rules decides what an alias may be.
+        if (request.verb == L"alias.set" || request.verb == L"alias.clear") {
+            if (!request.Has(L"folder") && !positional(2).empty())
+                request.Set(L"folder", CliAbsolutePath(positional(2)));
+            if (!request.Has(L"folder")) {
+                Err(L"alias " + second + L" needs a folder");
+                return kCliUsage;
+            }
+            if (request.verb == L"alias.set" && !request.Has(L"alias")) {
+                if (positional(3).empty()) {
+                    Err(L"alias set needs the name to use, e.g. `vscb alias set D:\\Work\\thing \"Task 42\"`");
+                    return kCliUsage;
+                }
+                request.Set(L"alias", positional(3));
+            }
         }
     } else if (first == L"open" || first == L"focus") {
         request.verb = first;

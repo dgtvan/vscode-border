@@ -4,7 +4,9 @@
 #include "assistant_profile.h"
 #include "cli_profiles.h"
 #include "cli_protocol.h"
+#include "favourites.h"
 #include "focus_trace.h"
+#include "label_alias.h"
 #include "logger.h"
 #include "profile_config.h"
 #include "project_list_hud.h"
@@ -12,6 +14,7 @@
 #include "text_util.h"
 #include "tracking.h"
 #include "vscode_cli.h"
+#include "worktree_resolver.h"
 
 #include <sddl.h>
 
@@ -145,6 +148,38 @@ CliResponse DoProfilesGet(const CliRequest& request) {
               CliProfileText(*profile));
 }
 
+// Sets (or, with an empty `alias`, clears) the alias of the project at
+// `folder`, exactly as the hub's own right-click > Set Alias does, and
+// returns the key it was filed under -- empty only when no label can be
+// worked out for `folder` at all.
+//
+// The key is the label a window on that folder would carry, worked out
+// without a window by worktree_resolver's FolderAliasKey, which is what
+// ApplyLabelForAiTerminal already uses for the same purpose. So an alias
+// set here is the same alias the hub sets: it covers the VS Code window and
+// the AI CLI terminal on that folder together, and it survives both of them
+// closing.
+//
+// `outPrevious` is whatever alias was in place before, so a caller that
+// renames someone else's project can put the user's own name back.
+std::wstring ApplyCliAlias(const std::wstring& folder, const std::wstring& alias, std::wstring& outPrevious) {
+    outPrevious.clear();
+    std::wstring key = FolderAliasKey(folder);
+    if (key.empty()) return L"";
+    outPrevious = ResolveAlias(key, L"");
+    SetAlias(key, alias);
+    // A favourite's menu entry stores the label it had when the folder was
+    // last seen open, so it has to be told too -- the same call the hub
+    // makes when an alias is set from the favourites menu.
+    if (IsFavourite(folder)) RefreshFavouriteLabel(folder, alias.empty() ? key : alias, key);
+    // Re-derives every tracked window's label and repaints what changed, so
+    // the border chip and the hub item show the new name now rather than at
+    // the next safety-net rescan.
+    RefreshAllLabels();
+    Log(L"cli: alias for [%ls] set to [%ls]", key.c_str(), alias.c_str());
+    return key;
+}
+
 CliResponse DoOpen(const CliRequest& request) {
     std::wstring mode = request.Get(L"mode", L"window");
     if (mode != L"window" && mode != L"cli" && mode != L"both")
@@ -157,6 +192,17 @@ CliResponse DoOpen(const CliRequest& request) {
     std::wstring id, error;
     int status = ResolveProfileSelector(request.Get(L"profile"), id, error);
     if (status != kCliOk) return Error(status, error);
+
+    // The alias is checked (and set, below) before the launch, so the
+    // window carries the name from the moment the app adopts it rather
+    // than showing its raw label first and renaming itself a moment later.
+    std::wstring alias;
+    if (request.Has(L"alias")) {
+        if (folder.empty())
+            return Error(kCliUsage, L"--alias needs a folder: an empty window's alias belongs to that one "
+                                    L"window and nothing outside the app can name it");
+        if (!NormalizeCliAlias(request.Get(L"alias"), alias, error)) return Error(kCliUsage, error);
+    }
     // Refused rather than silently downgraded: a caller that asked for a
     // terminal session as a particular account would otherwise get a
     // terminal running some other account's assistant.
@@ -169,6 +215,14 @@ CliResponse DoOpen(const CliRequest& request) {
     // vscode_cli.h's ResolveVSCodeCliShim.
     std::vector<HWND> open = GetTrackedWindows();
     HWND reference = open.empty() ? nullptr : open.front();
+
+    std::wstring aliasKey, previousAlias;
+    if (!alias.empty()) {
+        aliasKey = ApplyCliAlias(folder, alias, previousAlias);
+        if (aliasKey.empty())
+            return Error(kCliNoFolder, L"the app can't work out a label for " + folder + L", so it has nothing "
+                                       L"to file an alias under");
+    }
 
     bool wantWindow = mode != L"cli", wantCli = mode != L"window";
     bool window = wantWindow && OpenNewVSCodeWindow(reference, folder, L"cli", id);
@@ -189,15 +243,25 @@ CliResponse DoOpen(const CliRequest& request) {
                   JsonRaw(L"profile", AccountRefJson(id)),
                   JsonRaw(L"opened_window", JsonBool(window)),
                   JsonRaw(L"opened_cli", JsonBool(cli)),
+                  JsonField(L"alias", alias),
+                  JsonField(L"alias_key", aliasKey),
+                  JsonField(L"previous", previousAlias),
                   JsonField(L"note", L"The window or terminal appears a moment later; `vscb windows list` shows it "
                                      L"once it is there."),
               }),
-              L"Opening " + where + L" in " + what + L", as " + AccountRefText(id) + L".\n");
+              L"Opening " + where + L" in " + what + L", as " + AccountRefText(id) + L".\n" +
+                  (alias.empty() ? L"" : L"Named " + aliasKey + L" \"" + alias + L"\".\n"));
 }
 
 std::string WindowJson(const ProjectListHudEntry& entry) {
     return JsonObject({
         JsonField(L"label", entry.label),
+        // `label` alone can't be told apart from a raw label, so both the
+        // alias (empty when none is set) and the key it is filed under are
+        // reported: a caller that set one needs to be able to read it back.
+        JsonField(L"raw_label", entry.rawLabel),
+        JsonField(L"alias", ResolveAlias(entry.aliasKey, L"")),
+        JsonField(L"alias_key", entry.aliasKey),
         JsonField(L"folder", entry.path),
         JsonField(L"kind", entry.aiTerminal ? L"cli" : L"window"),
         JsonRaw(L"profile", entry.profileKnown ? AccountRefJson(entry.profile) : std::string("null")),
@@ -269,6 +333,66 @@ CliResponse DoRecentsList(const CliRequest& request) {
     return Ok(JsonObject({JsonRaw(L"recents", JsonArray(items))}), text);
 }
 
+CliResponse DoAliasSet(const CliRequest& request) {
+    std::wstring folder;
+    if (!ResolveFolderArgument(request.Get(L"folder"), folder) || folder.empty())
+        return Error(kCliNoFolder, L"no such folder: " + request.Get(L"folder"));
+
+    std::wstring alias, error;
+    if (!NormalizeCliAlias(request.Get(L"alias"), alias, error)) return Error(kCliUsage, error);
+
+    std::wstring previous;
+    std::wstring key = ApplyCliAlias(folder, alias, previous);
+    if (key.empty())
+        return Error(kCliNoFolder,
+                     L"the app can't work out a label for " + folder + L", so it has nothing to file an alias under");
+
+    std::wstring text = L"Named " + key + L" \"" + alias + L"\".\n";
+    if (!previous.empty() && previous != alias) text += L"It was \"" + previous + L"\" before.\n";
+    return Ok(JsonObject({
+                  JsonField(L"alias", alias),
+                  JsonField(L"alias_key", key),
+                  JsonField(L"folder", folder),
+                  JsonField(L"previous", previous),
+              }),
+              text);
+}
+
+CliResponse DoAliasClear(const CliRequest& request) {
+    std::wstring folder;
+    if (!ResolveFolderArgument(request.Get(L"folder"), folder) || folder.empty())
+        return Error(kCliNoFolder, L"no such folder: " + request.Get(L"folder"));
+
+    std::wstring previous;
+    std::wstring key = ApplyCliAlias(folder, L"", previous);
+    if (key.empty())
+        return Error(kCliNoFolder,
+                     L"the app can't work out a label for " + folder + L", so it has no alias filed for it");
+
+    // Exit 0 either way, like `focus`: "there was no alias" is an answer,
+    // not a failure, and a caller clearing one it set cannot tell the two
+    // apart usefully. `previous` says which happened.
+    return Ok(JsonObject({
+                  JsonField(L"alias", std::wstring()),
+                  JsonField(L"alias_key", key),
+                  JsonField(L"folder", folder),
+                  JsonField(L"previous", previous),
+              }),
+              previous.empty() ? key + L" had no alias.\n"
+                               : L"Cleared the alias on " + key + L" (it was \"" + previous + L"\").\n");
+}
+
+CliResponse DoAliasList() {
+    std::vector<std::string> items;
+    std::wstring text = CliColumn(L"ALIAS", 24) + L"PROJECT\n";
+    for (const auto& entry : AllPersistedAliases()) {
+        items.push_back(JsonObject({JsonField(L"alias", entry.second), JsonField(L"alias_key", entry.first)}));
+        text += CliColumn(entry.second, 24) + entry.first + L"\n";
+    }
+    if (items.empty()) text += L"(no project has an alias)\n";
+    return Ok(JsonObject({JsonRaw(L"aliases", JsonArray(items))}), text);
+}
+
 CliResponse Dispatch(const CliRequest& request) {
     const std::wstring& verb = request.verb;
     bool paths = request.Flag(L"include_paths");
@@ -283,6 +407,9 @@ CliResponse Dispatch(const CliRequest& request) {
     if (verb == L"focus") return DoFocus(request);
     if (verb == L"windows.list") return DoWindowsList();
     if (verb == L"recents.list") return DoRecentsList(request);
+    if (verb == L"alias.set") return DoAliasSet(request);
+    if (verb == L"alias.clear") return DoAliasClear(request);
+    if (verb == L"alias.list") return DoAliasList();
     return Error(kCliUsage, L"this app doesn't know the command \"" + verb + L"\"");
 }
 

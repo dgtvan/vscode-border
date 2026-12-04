@@ -451,6 +451,13 @@ identical label, aliasing one aliases both. Stored in `label_aliases.ini`
 next to `config.ini`, and re-read on **Reload Config** as well as at
 startup.
 
+Another program can set the same aliases: `vscb alias set <folder> <alias>`,
+`vscb alias clear <folder>` and `vscb alias list`, or `--alias` on
+`vscb open` to name a folder's project as it is opened -- see
+[the CLI](#the-cli-vscbexe). It is the same alias either way: the folder need
+not be open, and a CLI-set alias shows in this menu and can be changed or
+cleared here like any other.
+
 The exception is a window with no folder open at all (shown as
 `(no folder)`): every such window shares that label, so its alias belongs
 to that one window instead. It lasts only while the window stays open and
@@ -1058,7 +1065,8 @@ opened as one of them.
 
 ```powershell
 vscb profiles list
-vscb open D:\Src\thing --profile work --mode window
+vscb open D:\Src\thing --profile work --mode window --alias "Task 42"
+vscb alias set D:\Src\thing "Task 42"
 ```
 
 `vscb describe --json` returns the commands, the field meanings, the exit codes
@@ -1077,6 +1085,14 @@ profile_1_tags=work,repos,private
 `_key` is the short handle `--profile` takes (an account without one answers to
 `slot:<n>`). `_purpose` and `_tags` are free text the app only reports, and the
 only thing that says what an account is for.
+
+It can also name what it opens. `--alias` on `open`, and the `alias
+set`/`clear`/`list` commands, write the same per-project alias the hub's own
+right-click > **Set Alias** writes (see [Project list HUD
+aliases](#project-list-hud-aliases)) -- filed under the project's label, so it
+covers the VS Code window and the AI CLI terminal on that folder together, and
+the folder need not be open. A caller can therefore make the window it asked
+for recognisable among a dozen others.
 
 A launch made this way is the same launch the tray or hub menu makes: the app
 performs it, so the window gets its border, its hub item and its account badge,
