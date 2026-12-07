@@ -383,6 +383,21 @@ std::wstring FolderAliasKey(const std::wstring& folder) {
     }
     if (branch.empty()) return LeafName(folder);
 
+    // A linked worktree's ".git" file points at
+    // "<main repo>\.git\worktrees\<name>", so the main repo's own folder is
+    // already in hand: take its name from there rather than from
+    // ResolveMainRepoName, which can only answer for a worktree VS Code has
+    // recorded in workspaceStorage. A worktree being opened for the first
+    // time has no such record yet, and ApplyCliAlias (cli_server.cpp) files
+    // the alias *before* the window opens -- it would be keyed on the
+    // worktree folder's name and never match the window's own label.
+    std::wstring lowerGitDir = ToLowerCopy(gitDir);
+    size_t marker = lowerGitDir.find(L"\\.git\\worktrees\\");
+    if (marker != std::wstring::npos) {
+        std::wstring mainRepoName = LeafName(gitDir.substr(0, marker));
+        if (!mainRepoName.empty()) return mainRepoName + L" - " + branch;
+    }
+
     std::wstring repo = LeafName(root);
     std::wstring mainRepo = ResolveMainRepoName(repo);
     return (mainRepo.empty() ? repo : mainRepo) + L" - " + branch;
