@@ -999,6 +999,23 @@ void CliAliasTests(const std::wstring& dir) {
     Check(insideRepo.find(L" - ") != std::wstring::npos && insideRepo != dir.substr(dir.rfind(L'\\') + 1),
           "a folder inside a git checkout is keyed by the repo and branch, not the folder");
 
+    // A git worktree's key names the *main* repo, not the worktree folder:
+    // "<main repo> - <branch>", the same label a window on it carries. The
+    // main repo's own folder is named in the worktree's ".git" file, so this
+    // holds for a worktree VS Code has never opened -- which is exactly what
+    // `vscb open --alias` files an alias for, before the window exists.
+    std::wstring repoRoot = std::wstring(temp) + L"alias-main-repo";
+    std::wstring worktreeParent = std::wstring(temp) + L"alias-main-repo.worktrees";
+    std::wstring worktree = worktreeParent + L"\\wt1";
+    for (const std::wstring& made : {repoRoot, repoRoot + L"\\.git", repoRoot + L"\\.git\\worktrees",
+                                     repoRoot + L"\\.git\\worktrees\\wt1", worktreeParent, worktree}) {
+        CreateDirectoryW(made.c_str(), nullptr);
+    }
+    WriteFileBytes(repoRoot + L"\\.git\\worktrees\\wt1\\HEAD", "ref: refs/heads/TICKET-1234-example\n");
+    WriteFileBytes(worktree + L"\\.git", WideToUtf8(L"gitdir: " + repoRoot + L"\\.git\\worktrees\\wt1\n"));
+    Check(FolderAliasKey(worktree) == L"alias-main-repo - TICKET-1234-example",
+          "a worktree is keyed by the main repo it belongs to, not by its own folder name");
+
     Check(ResolveAlias(key, L"fallback") == L"fallback", "a project with no alias reads back its raw label");
     SetAlias(key, L"Task 42");
     Check(ResolveAlias(key, L"fallback") == L"Task 42", "an alias set for that key is what the label resolves to");
@@ -1019,6 +1036,12 @@ void CliAliasTests(const std::wstring& dir) {
     Check(AllPersistedAliases().empty() && ResolveAlias(key, L"fallback") == L"fallback",
           "clearing an alias removes it from the store and from the label");
     RemoveDirectoryW(folder.c_str());
+    DeleteFileW((worktree + L"\\.git").c_str());
+    DeleteFileW((repoRoot + L"\\.git\\worktrees\\wt1\\HEAD").c_str());
+    for (const std::wstring& made : {worktree, worktreeParent, repoRoot + L"\\.git\\worktrees\\wt1",
+                                     repoRoot + L"\\.git\\worktrees", repoRoot + L"\\.git", repoRoot}) {
+        RemoveDirectoryW(made.c_str());
+    }
 }
 
 void ProjectNoteTests() {
