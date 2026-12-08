@@ -143,7 +143,7 @@ the taskbar -- using the same labels and colors as the border chips, so you
 can find and switch between windows at a glance. It includes minimized
 windows, so it doubles as a restore list. Enable it with
 `show_project_list=true`. A plain right-click on an item opens a context
-menu (**Note**, **Reopen As**, **Copy Directory Path** / **Open Directory in
+menu (**Note**, **Restart**, **Reopen As**, **Copy Directory Path** / **Open Directory in
 File Explorer** for the window's folder, **Fit to Screen**, **Set Alias**, **Add to Favourites** and **Close Window**
 -- see below).
 
@@ -251,6 +251,12 @@ actions, favourites, close.
 - **Note** opens a scratch pad for that project -- see
   [notes](#project-list-hud-notes) below. It sits at the top because, unlike
   everything under it, it's about the project rather than about the window.
+- **Restart** closes the window and opens the same folder again as the
+  account it already runs -- the per-window form of the tray's **Restart All
+  Windows**, with the same close-then-reopen rules as **Reopen As** below
+  (no confirmation: it's one window). It's left off when the window's
+  account isn't known, since the window would otherwise come back as
+  **None**.
 - **Reopen As** is a submenu of the other [assistant profiles](#assistant-profiles)
   (every configured one but the window's own): picking one closes the
   window (VS Code still asks about unsaved changes) and, once it's gone,
