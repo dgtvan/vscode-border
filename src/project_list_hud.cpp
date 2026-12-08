@@ -1746,7 +1746,7 @@ static void ShowNoteEditor(HWND hud, ProjectListHudState* state, const ProjectLi
 // wouldn't survive until the command is acted on.
 static void ShowItemContextMenu(HWND hud, ProjectListHudState* state, int index, ProjectListHudEntry entry,
                                 POINT screenPt, const RECT& anchor) {
-    // Groups top to bottom: note, reopen, AI CLI, directory, window, alias, favourites, close. No path means VS
+    // Groups top to bottom: note, restart/reopen, AI CLI, directory, window, alias, favourites, close. No path means VS
     // Code hasn't recorded this window's folder in its own workspaceStorage
     // (e.g. a multi-root workspace) -- nothing to copy/open in Explorer or
     // for a favourite to reopen later, so the directory and favourites
@@ -1763,10 +1763,11 @@ static void ShowItemContextMenu(HWND hud, ProjectListHudState* state, int index,
     // than a menu whose shape/enabled-state shifts as that data trickles
     // in, show every possible item, all disabled, so it's unambiguous:
     // nothing here is usable yet.
-    // "Reopen As" closes this window and opens its folder again as another
-    // assistant profile (any configured one but the window's own) -- see
-    // vscode_cli.h's CloseAndReopenVSCodeWindows. Left off with no path, or
-    // when there's no other profile. A terminal item has "Open in New
+    // "Restart" closes this window and opens its folder again as the same
+    // assistant profile; "Reopen As" does the same as another one (any
+    // configured profile but the window's own) -- see vscode_cli.h's
+    // CloseAndReopenVSCodeWindows. Left off with no path, or, for Reopen
+    // As, when there's no other profile. A terminal item has "Open in New
     // Window As" in its place, which opens its folder in VS Code without
     // touching the terminal.
     if (!state) return;
@@ -1794,26 +1795,35 @@ static void ShowItemContextMenu(HWND hud, ProjectListHudState* state, int index,
     const UINT kReopenAsBase = 0x100, kOpenCliBase = 0x200, kOpenAsBase = 0x300;
     const std::vector<std::wstring> profiles = ConfiguredProfileIds();
     const std::vector<std::wstring> cliProfiles = AiCliProfileIds();
-    if (loading && !profiles.empty()) {
-        AppendMenuW(menu, itemFlags, 0, L"Reopen As");
+    if (loading && !entry.aiTerminal) {
+        AppendMenuW(menu, itemFlags, 10, L"Restart");
+        if (!profiles.empty()) AppendMenuW(menu, itemFlags, 0, L"Reopen As");
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     } else if ((hasPath || entry.emptyWindow) && !entry.aiTerminal) {
         // "Reopen As" closes the window and opens its folder again as
         // another account -- there is no equivalent for a terminal: a CLI
         // session is started, not reopened, and "Open in CLI" below
         // already starts one as any account without disturbing this one.
+        // "Restart" is the same close-and-open-again, but as the account
+        // the window already runs -- the per-window form of the tray's
+        // Restart All Windows. Only offered when that account is known:
+        // without it the window would come back as None, which is not a
+        // restart.
+        bool restartShown = entry.profileKnown;
+        if (restartShown) AppendMenuW(menu, MF_STRING, 10, L"Restart");
         HMENU reopenMenu = CreatePopupMenu();
         for (size_t slot = 0; slot < profiles.size(); slot++) {
             const std::wstring& profile = profiles[slot];
             if (entry.profileKnown && SameProfile(profile, entry.profile)) continue;
             AppendProfileMenuItem(reopenMenu, kReopenAsBase + (UINT)slot, profile);
         }
-        if (GetMenuItemCount(reopenMenu) > 0) {
+        bool reopenShown = GetMenuItemCount(reopenMenu) > 0;
+        if (reopenShown) {
             AppendMenuW(menu, MF_POPUP, (UINT_PTR)reopenMenu, L"Reopen As");
-            AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
         } else {
             DestroyMenu(reopenMenu);
         }
+        if (restartShown || reopenShown) AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     } else if (hasPath && entry.aiTerminal) {
         // A terminal has no window to reopen as another account, but its
         // folder can still be opened in VS Code -- and without this item it
@@ -1907,7 +1917,7 @@ static void ShowItemContextMenu(HWND hud, ProjectListHudState* state, int index,
         static const wchar_t* const kActions[] = {L"", L"Set Alias", L"Clear Alias", L"Add to Favourites",
                                                   L"Remove from Favourites", L"Copy Directory Path",
                                                   L"Open Directory in File Explorer", L"Close Window",
-                                                  L"Fit to Screen", L"Note"};
+                                                  L"Fit to Screen", L"Note", L"Restart"};
         Log(L"hud item menu: [%ls] -> %ls", entry.label.c_str(),
             cmd < (int)(sizeof(kActions) / sizeof(kActions[0])) ? kActions[cmd] : L"?");
     }
@@ -1936,6 +1946,13 @@ static void ShowItemContextMenu(HWND hud, ProjectListHudState* state, int index,
         }
     } else if (cmd == 9) {
         ShowNoteEditor(hud, state, entry, anchor);
+    } else if (cmd == 10) {
+        ReopenWindow w;
+        w.target = entry.target;
+        w.folder = entry.path;
+        w.profile = entry.profile;
+        w.label = entry.label;
+        CloseAndReopenVSCodeWindows({w}, false, L"hud-item-restart");
     }
 }
 
