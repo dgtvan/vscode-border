@@ -27,3 +27,23 @@
 // original-value state is stored in window_title_state.ini next to
 // config.ini.
 void SyncWindowTitleSetting(bool enableLabel);
+
+// Keeps VS Code's global settings.json "window.newWindowProfile" in step
+// with `default_profile` (see config.h): `vscodeProfileName` is the VS Code
+// profile of the account a window falls back to, empty when there is none
+// to pin to.
+//
+// The two decide the same case on their own side of the fence -- a folder
+// VS Code has no association for. With the setting unset, VS Code opens
+// such a folder on whichever profile the last active window used and then
+// pins the folder to it, so a folder opened from Explorer while a work
+// window was in front stays a work folder for good. Setting it makes that
+// outcome the configured account instead.
+//
+// Same ownership rules as SyncWindowTitleSetting, and the same state file:
+// the original value (or its absence) is remembered and restored when
+// `default_profile` is cleared, unless something else changed the setting
+// in the meantime. A value this app wrote earlier for another account is
+// still recognized as its own, so switching the fallback account does not
+// make the app treat its own writing as the user's.
+void SyncNewWindowProfileSetting(const std::wstring& vscodeProfileName);

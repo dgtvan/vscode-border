@@ -10,6 +10,7 @@
 #include "profile_config.h"
 #include "codex_usage.h"
 #include "vscode_profiles.h"
+#include "vscode_settings.h"
 #include "cli_profiles.h"
 #include "cli_protocol.h"
 
@@ -397,6 +398,25 @@ std::wstring DefaultWindowProfile() {
                 g_config.defaultProfile.c_str(), error.c_str());
     }
     return L"";
+}
+
+void SyncDefaultProfileToVSCode() {
+    const Profile* p = FindProfile(DefaultWindowProfile());
+    std::wstring name = p ? p->vscodeProfile : L"";
+    // A name VS Code doesn't have would make it create an empty profile the
+    // first time a window needed one -- the same reason a launch drops it
+    // (see ProfileWindowArguments).
+    if (!name.empty() && !VSCodeProfileExists(name)) {
+        static std::wstring reported;
+        if (reported != name) {
+            reported = name;
+            LogWarn(L"claude_profile: default_profile names [%ls], whose profile_%d_vscode_profile [%ls] VS Code "
+                    L"doesn't have -- leaving window.newWindowProfile alone",
+                    ProfileName(ProfileId(*p)).c_str(), p->slot, name.c_str());
+        }
+        name.clear();
+    }
+    SyncNewWindowProfileSetting(name);
 }
 
 bool ProfileOfWindow(HWND target, const std::wstring& path, const std::wstring& folderName, std::wstring& profile) {

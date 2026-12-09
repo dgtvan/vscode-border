@@ -62,6 +62,15 @@ std::wstring ProfileFromExternalEvidence(const std::wstring& lockProfile, const 
 // Empty when the key is unset, and when it names an account that is missing
 // or switched off, which is logged once.
 std::wstring DefaultWindowProfile();
+
+// Writes the fallback account's VS Code profile into VS Code's own
+// `window.newWindowProfile` (see vscode_settings.h), so a folder VS Code
+// has no association for opens on that account instead of inheriting the
+// last active window's profile -- the same decision, on VS Code's side.
+// Call on every config load, startup and Reload Config; clearing
+// `default_profile` restores what the setting was before. Does nothing when
+// the account names no VS Code profile, or one VS Code doesn't have.
+void SyncDefaultProfileToVSCode();
 std::wstring ProfileEnvironment(const std::wstring& id);
 
 // `<VAR>=<account folder>` for the one environment variable that points this
