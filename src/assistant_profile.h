@@ -26,7 +26,9 @@ void BlendProfileIcon(const std::wstring& id, UINT32* pixels, int width, int hei
 HBITMAP GetProfileMenuBitmap(const std::wstring& id);
 
 // App assignments win; external Claude windows can be inferred from live IDE locks.
-// External Codex windows with an unknown account remain unknown.
+// External Codex windows with an unknown account remain unknown -- unless
+// `default_profile` names the account to read an unidentified window as
+// (see DefaultWindowProfile), which is the last thing tried.
 bool ProfileOfWindow(HWND target, const std::wstring& path, const std::wstring& folderName, std::wstring& profile);
 
 // The configured account `folder` was last opened as, from VS Code's own
@@ -54,6 +56,12 @@ std::wstring ProfileForVSCodeProfileName(const std::wstring& name);
 // associated with (see vscode_profiles.h). Empty when neither says anything.
 // Exposed for tests; ProfileOfWindow is what gathers the evidence.
 std::wstring ProfileFromExternalEvidence(const std::wstring& lockProfile, const std::wstring& vscodeProfileName);
+
+// The account `default_profile` names (see config.h), as an internal profile
+// ID -- the one a VS Code window is read as when nothing else identifies it.
+// Empty when the key is unset, and when it names an account that is missing
+// or switched off, which is logged once.
+std::wstring DefaultWindowProfile();
 std::wstring ProfileEnvironment(const std::wstring& id);
 
 // `<VAR>=<account folder>` for the one environment variable that points this

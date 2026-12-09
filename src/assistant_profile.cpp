@@ -10,6 +10,8 @@
 #include "profile_config.h"
 #include "codex_usage.h"
 #include "vscode_profiles.h"
+#include "cli_profiles.h"
+#include "cli_protocol.h"
 
 #include <algorithm>
 #include <cwctype>
@@ -383,6 +385,20 @@ std::wstring ProfileFromExternalEvidence(const std::wstring& lockProfile, const 
     return L"";
 }
 
+std::wstring DefaultWindowProfile() {
+    if (g_config.defaultProfile.empty()) return L"";
+    std::wstring id, error;
+    if (ResolveProfileSelector(g_config.defaultProfile, id, error) == kCliOk) return id;
+    static std::wstring reported; // one line per selector, not per window per sync
+    if (reported != g_config.defaultProfile) {
+        reported = g_config.defaultProfile;
+        LogWarn(L"config: default_profile=[%ls] names no account to fall back to -- %ls; windows nothing else "
+                L"identifies stay on no account",
+                g_config.defaultProfile.c_str(), error.c_str());
+    }
+    return L"";
+}
+
 bool ProfileOfWindow(HWND target, const std::wstring& path, const std::wstring& folderName, std::wstring& profile) {
     std::wstring folder = TrimTrailingSeparators(path);
     if (ResolveLaunchedWindowProfile(target, path, folderName, profile)) {
@@ -414,17 +430,31 @@ bool ProfileOfWindow(HWND target, const std::wstring& path, const std::wstring& 
     if (folder.empty() && folderName.empty()) {
         // A window with no folder open: its lock lists none, so nothing
         // says which of them it is -- unless every such window runs the
-        // same profile.
+        // same profile. Where they disagree the window falls through to
+        // the configured default below, same as one nothing speaks for.
         const std::wstring* bare = nullptr;
+        bool agree = true;
         for (const LiveLock& lock : g_liveLocks) {
             if (!lock.folders.empty()) continue;
-            if (bare && !SamePathText(*bare, lock.profile)) return false;
+            if (bare && !SamePathText(*bare, lock.profile)) { agree = false; break; }
             bare = &lock.profile;
         }
-        if (bare) profile = *bare;
-        return bare != nullptr;
+        if (bare && agree) {
+            profile = *bare;
+            return true;
+        }
     }
-    return false;
+    // Nothing identifies the window. `default_profile` names the account to
+    // read it as anyway, so every VS Code window matches a configured
+    // account rather than showing none -- which is also what VS Code itself
+    // does once `window.newWindowProfile` names the matching VS Code
+    // profile: a folder it has no association for opens on that profile.
+    // Evidence always wins over this, so a window that later proves to be
+    // another account is corrected (and logged) then.
+    std::wstring fallback = DefaultWindowProfile();
+    if (fallback.empty()) return false;
+    profile = fallback;
+    return true;
 }
 
 const wchar_t* ProviderEnvVar(ProfileType type) {

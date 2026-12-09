@@ -72,6 +72,17 @@ struct Config {
 
     std::vector<Profile> profiles; // slot order; configured account folders only
 
+    // The account a VS Code window falls back to when nothing identifies it
+    // -- no launch record of this app's, no live Claude IDE lock, and a
+    // folder VS Code associates with no configured account (never opened,
+    // or opened on VS Code's own default profile). Held as the selector the
+    // user wrote (`default_profile`), in the form `--profile` takes: a
+    // `key`, a `name`, or `slot:<n>` (see cli_profiles.h's
+    // ResolveProfileSelector), resolved on use so it follows a config
+    // reload. Empty -- the default -- leaves such a window unidentified, as
+    // it was before the key existed.
+    std::wstring defaultProfile;
+
     // AI status indicator (see ai_provider.h) -- "claude" and "codex" are
     // implemented; other tokens (e.g. a future "copilot") are accepted but
     // produce no indicator until that integration exists.
