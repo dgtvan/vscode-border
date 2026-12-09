@@ -151,6 +151,9 @@ void ConfigTests(const std::wstring& dir) {
     auto cfg = LoadConfig(path);
     Check(cfg.profiles.size() == 3 && cfg.usageMeterRefreshMinutes == 60, "only explicit valid account slots are active");
     Check(cfg.recentFolderCount == 10, "the Recent submenu lists ten folders when the key is absent");
+    Check(cfg.defaultProfile.empty(), "no fallback account when default_profile is absent");
+    WriteFileBytes(path, "default_profile = slot:2 \n");
+    Check(LoadConfig(path).defaultProfile == L"slot:2", "default_profile is kept as written, resolved on use");
     const auto& p = cfg.profiles[0];
     Check(p.type == ProfileType::Codex && p.name == L"First" && p.configDir == dir + L"\\profile-a" &&
           p.hasColor && p.color == RGB(0x12, 0x3A, 0xBC) && p.icon == L"icons/test.png" && !p.ringBadge,
@@ -759,6 +762,49 @@ void ExternalEvidenceTests() {
     Check(ProfileFromExternalEvidence(secondId, L"") == secondId,
           "a live lock still identifies a switched-off account's window");
     g_config.profiles = saved;
+}
+
+// The account an unidentified VS Code window is read as (`default_profile`,
+// see config.h) -- the selector is the one `--profile` takes, so this is
+// mostly about which selectors are accepted and which are refused.
+void DefaultWindowProfileTests() {
+    std::vector<Profile> savedProfiles = g_config.profiles;
+    std::wstring savedDefault = g_config.defaultProfile;
+    Profile personal;
+    personal.type = ProfileType::Claude;
+    personal.name = L"van1";
+    personal.key = L"personal";
+    personal.configDir = L"C:\\accounts\\claude-one";
+    personal.slot = 1;
+    Profile work = personal;
+    work.name = L"van2";
+    work.key = L"work";
+    work.configDir = L"C:\\accounts\\claude-two";
+    work.slot = 2;
+    g_config.profiles = {personal, work};
+    std::wstring personalId = ProfileId(personal), workId = ProfileId(work);
+
+    g_config.defaultProfile.clear();
+    Check(DefaultWindowProfile().empty(), "no fallback account until default_profile names one");
+    g_config.defaultProfile = L"personal";
+    Check(DefaultWindowProfile() == personalId, "default_profile takes an account's key");
+    g_config.defaultProfile = L"VAN2";
+    Check(DefaultWindowProfile() == workId, "default_profile takes an account's name, case ignored");
+    g_config.defaultProfile = L"slot:1";
+    Check(DefaultWindowProfile() == personalId, "default_profile takes slot:<n>");
+    g_config.defaultProfile = L"none";
+    Check(DefaultWindowProfile().empty(), "default_profile=none is the same as leaving it unset");
+    g_config.defaultProfile = L"nobody";
+    Check(DefaultWindowProfile().empty(), "an unknown default_profile falls back to no account");
+
+    // Switched off is refused here for the same reason it is refused a
+    // launch: nothing else offers that account either.
+    g_config.profiles[0].enabled = false;
+    g_config.defaultProfile = L"personal";
+    Check(DefaultWindowProfile().empty(), "a switched-off account is not used as the fallback");
+
+    g_config.profiles = savedProfiles;
+    g_config.defaultProfile = savedDefault;
 }
 // Hub item notes (see project_note.h). GetExeDir() is this test exe's own
 // throwaway directory, so notes.ini / note_popover.ini here are the test's
@@ -1513,6 +1559,7 @@ int wmain(int argc, wchar_t** argv) {
     CodexStatusTests(dir);
     VSCodeProfileTests();
     ExternalEvidenceTests();
+    DefaultWindowProfileTests();
     CliProtocolTests();
     CliConfigTests(dir);
     CliSelectorTests();

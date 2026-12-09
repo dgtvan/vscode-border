@@ -128,6 +128,7 @@ first build):
 | `ai_cli_track_terminals` | Give a terminal the hub launched its own border and hub item (`true`), or leave the launch untracked (`false`) -- see [Tracked CLI terminals](#tracked-cli-terminals). Only hub-launched terminals are ever tracked. Default `true`. |
 | `usage_meter_enabled` | Show usage rings at the right end of the project list HUD (`true`/`false` -- see [Claude usage rings](#claude-usage-rings) and [Codex usage rings](#codex-usage-rings)). Default `true`; also the master switch for Codex rings. |
 | `usage_meter_refresh_minutes` | How often to re-read Claude and enabled Codex usage, in minutes (1-60). Default `5`. |
+| `default_profile` | The account a VS Code window falls back to when nothing else identifies it (no launch of this app's, no live Claude IDE lock, and a folder VS Code associates with no configured account). Takes the same selector as the CLI's `--profile`: an account's `_key`, its `_name`, or `slot:<N>`. Empty (the default) leaves such a window on no account. See [Assistant profiles](#assistant-profiles). |
 | `profile_<N>_type` / `_profile_path` | Ten shared assistant account slots: `Claude`, `Codex`, or `None`. Empty type or path means no assistant. Paths are explicit absolute folders; no implicit default account. See [Assistant profiles](#assistant-profiles). |
 | `profile_<N>_name` / `_icon` / `_color` / `_ring_badge` | Shared names, image/base64 icons, ring background colors and badge visibility. |
 | `profile_<N>_usage_enabled` | Show this account's usage rings (`true`/`false`, empty defaults to `true`). `usage_meter_enabled` is the master switch. |
@@ -991,10 +992,22 @@ profile_2_vscode_profile=Codex Personal
   and restored when vscode-border restarts. A closed window is forgotten.
   Without an app launch record, the folder's VS Code profile decides, when
   it maps to a configured account (`_vscode_profile`); failing that, Claude
-  IDE lock files provide best-effort folder matching. A Codex window with
-  neither cannot reliably be assigned an account; the app does not assume the
-  first configured profile. Restart All warns about windows whose folder or
-  selected account cannot be recovered.
+  IDE lock files provide best-effort folder matching. A window with neither
+  is left on no account unless `default_profile` names one to fall back to
+  (below); the app never assumes the first configured profile. Restart All
+  warns about windows whose folder or selected account cannot be recovered.
+- **Fallback account:** `default_profile` (a top-level key, not a
+  `profile_<N>_` one) names the account to read a window as when none of the
+  evidence above speaks -- so every VS Code window matches a configured
+  account instead of showing none. It takes the CLI's selector form
+  (`_key`, `_name` or `slot:<N>`), is resolved on use so **Reload Config**
+  applies it, and is refused -- with one warning -- for an account that is
+  missing or switched off. Evidence always wins over it: a window it
+  covered that later grows an IDE lock, or whose folder is associated with
+  another account, is corrected and the change is logged. Pair it with VS
+  Code's own `window.newWindowProfile`, which decides the same case on VS
+  Code's side -- see [Folders VS Code pins to the wrong
+  profile](#folders-vs-code-pins-to-the-wrong-profile).
 
 #### One assistant per window
 
@@ -1047,6 +1060,45 @@ folder, and the next window VS Code opens for it by itself gets that
 profile's extensions and terminal environment. The app warns when a
 window's folder is pinned to an account other than the one the window is
 running, and **Reopen As** pins it back.
+
+#### Folders VS Code pins to the wrong profile
+
+A folder can end up pinned to an account you never opened it as. VS Code
+chooses a new window's profile in this order (VS Code 1.144, `mainImpl.js`):
+
+1. the folder's own association, if it has one;
+2. the setting `window.newWindowProfile`, if it names a profile;
+3. **the profile of the last active window**;
+4. the Default profile.
+
+It then writes the result back as the folder's association, whichever step
+produced it. So opening a folder VS Code has never seen -- from Explorer's
+**Open with Code**, a shortcut, or `code .` -- while a work window happens
+to be the last active one pins that folder to the work account, for good,
+without asking. (A window this app opens is immune: it passes
+`code --profile`, which wins over all four steps.)
+
+Two settings keep that from happening:
+
+- `window.newWindowProfile` in VS Code (**Settings**, or the profile menu's
+  **Use for New Windows**) names the profile an unassociated folder opens
+  on, instead of "whatever window was last active". It is an application
+  setting, so it lives in the Default profile's `settings.json` and applies
+  everywhere. Folders that already have an association are not affected.
+
+```jsonc
+// %APPDATA%\Code\User\settings.json
+"window.newWindowProfile": "van1"
+```
+
+- `default_profile` in `bin\config.ini` names the account this app reads a
+  window as when nothing identifies it -- see
+  [Assistant profiles](#assistant-profiles). Set the two to the same
+  account and an unknown folder behaves the same on both sides.
+
+A folder already pinned to the wrong account is re-pinned by opening it
+once as the right one: **Reopen As** on its window, **Open in VS Code As**
+from the "+" menu, or `vscb open <folder> --profile <handle>`.
 
 **Existing configurations migrate automatically.** When only old
 `claude_profile_<N>_*` / `codex_profile_<N>_*` keys are present, the app
