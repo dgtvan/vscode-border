@@ -224,6 +224,7 @@ static void RestartAllVSCodeWindows(HWND owner) {
 static void ReloadConfig() {
     g_config = LoadConfig(GetConfigPath());
     SyncWindowTitleSetting(g_config.showLabel);
+    SyncDefaultProfileToVSCode();
     CheckClaudeProfileFolders();
     SyncAllAiProviders(g_config);
     SyncClaudeUsageMonitor(g_nid.hWnd, WM_APP_CLAUDE_USAGE);
@@ -433,6 +434,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR, int) {
     g_hInstance = hInstance;
     g_config = LoadConfig(GetConfigPath());
     SyncWindowTitleSetting(g_config.showLabel);
+    SyncDefaultProfileToVSCode();
     CheckClaudeProfileFolders();
     SyncAllAiProviders(g_config);
 

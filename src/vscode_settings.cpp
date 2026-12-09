@@ -1,11 +1,14 @@
 #include "vscode_settings.h"
 #include "file_util.h"
 #include "logger.h"
+#include "text_util.h"
 
 #include <windows.h>
 
+#include <algorithm>
 #include <map>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -20,11 +23,43 @@ const char* kDesiredValueJson =
 // original it would restore) and just moves on to kDesiredValueJson.
 const char* kLegacyValueJson = "\"${activeRepositoryName} - ${activeRepositoryBranchName} - ${folderName}\"";
 const char* kWindowTitleKey = "window.title";
+// VS Code's own answer to "which profile does a window with no folder
+// association open on": without it a new window inherits the last active
+// window's profile, which is how a folder ends up pinned to an account it
+// was never deliberately opened as. Kept in step with `default_profile`
+// (see config.h) so both sides name the same account.
+const char* kNewWindowProfileKey = "window.newWindowProfile";
+
+// `text` as a JSON string literal, quotes included.
+std::string JsonStringLiteral(const std::wstring& text) {
+    std::string utf8 = WideToUtf8(text), out = "\"";
+    for (char c : utf8) {
+        if (c == '"' || c == '\\') { out += '\\'; out += c; }
+        else if ((unsigned char)c < 0x20) {
+            char buf[8];
+            sprintf_s(buf, "\\u%04x", (unsigned char)c);
+            out += buf;
+        } else out += c;
+    }
+    return out + "\"";
+}
 
 struct TargetState {
-    bool managed = false;      // true if this app currently owns window.title
+    bool managed = false;      // true if this app currently owns the key
     bool hadKey = false;       // only meaningful when managed: did a value exist before we set ours?
     std::string originalValueRaw; // raw JSON text (incl. quotes if a string) to restore, if hadKey
+    std::string writtenValueRaw;  // what this app last wrote there, so a value of its own that has
+                                  // since changed (the fallback account was switched) is still
+                                  // recognized as its own and doesn't overwrite originalValueRaw
+};
+
+// One VS Code setting this app manages, for one VS Code variant.
+struct ManagedSetting {
+    std::string stateKey;      // section in the state file
+    const char* jsonKey;
+    std::string desiredJson;   // what to write when enabling; valid JSON text
+    std::vector<std::string> ownValuesJson; // older values this app wrote, still counted as its own
+    const wchar_t* what;       // what the setting does, for the log
 };
 
 // ---------------------------------------------------------------------------
@@ -99,6 +134,7 @@ std::map<std::string, TargetState> LoadState() {
         if (key == "managed") st.managed = (val == "1");
         else if (key == "had_key") st.hadKey = (val == "1");
         else if (key == "original_value") st.originalValueRaw = UnescapeStateLine(val);
+        else if (key == "written_value") st.writtenValueRaw = UnescapeStateLine(val);
     }
     return states;
 }
@@ -110,6 +146,7 @@ void SaveState(const std::map<std::string, TargetState>& states) {
         out += std::string("managed=") + (entry.second.managed ? "1" : "0") + "\n";
         out += std::string("had_key=") + (entry.second.hadKey ? "1" : "0") + "\n";
         out += "original_value=" + EscapeForStateLine(entry.second.originalValueRaw) + "\n";
+        out += "written_value=" + EscapeForStateLine(entry.second.writtenValueRaw) + "\n";
     }
     WriteFileBytes(GetStateFilePath(), out);
 }
@@ -326,56 +363,69 @@ std::string InsertTopLevelKey(std::string content, const std::string& key, const
 
 // Applies `enable` to one settings.json's text (`content`, BOM and all) and
 // to its entry in `states`. True if `content` changed and needs writing back.
-bool ApplyToContent(std::map<std::string, TargetState>& states, const std::string& section, bool enable,
+bool ApplyToContent(std::map<std::string, TargetState>& states, const ManagedSetting& setting, bool enable,
                     std::string& content) {
     bool hadBom = content.size() >= 3 && (unsigned char)content[0] == 0xEF &&
                   (unsigned char)content[1] == 0xBB && (unsigned char)content[2] == 0xBF;
     std::string bom = hadBom ? content.substr(0, 3) : "";
     std::string body = hadBom ? content.substr(3) : content;
 
-    JsonEntry entry = FindTopLevelKey(body, kWindowTitleKey);
+    JsonEntry entry = FindTopLevelKey(body, setting.jsonKey);
     std::string currentRaw = entry.found ? body.substr(entry.valueStart, entry.valueEnd - entry.valueStart) : "";
 
-    TargetState& st = states[section];
+    TargetState& st = states[setting.stateKey];
+    // Whether what the file holds now is this app's own writing: the value
+    // it last wrote, or one of the values it used to write.
+    bool ours = st.managed && entry.found &&
+                (currentRaw == st.writtenValueRaw || currentRaw == setting.desiredJson ||
+                 std::find(setting.ownValuesJson.begin(), setting.ownValuesJson.end(), currentRaw) !=
+                     setting.ownValuesJson.end());
     bool changed = false;
 
     if (enable) {
-        if (entry.found && currentRaw == kDesiredValueJson) {
-            return false; // already exactly what we want -- ours or coincidentally the user's, either way nothing to do
+        if (entry.found && currentRaw == setting.desiredJson) {
+            // Already exactly what we want -- ours, or coincidentally the
+            // user's own. Either way there is nothing to write.
+            if (st.managed) st.writtenValueRaw = currentRaw;
+            return false;
         }
-        if (st.managed && entry.found && currentRaw == kLegacyValueJson) {
-            // Ours from before -- keep the original it would restore.
-            Log(L"vscode_settings: [%hs] updating window.title from this app's older value", section.c_str());
+        if (ours) {
+            // Ours from before: keep the original it would restore.
+            Log(L"vscode_settings: [%hs] updating %hs from this app's older value", setting.stateKey.c_str(),
+                setting.jsonKey);
         } else {
             st.managed = true;
             st.hadKey = entry.found;
             st.originalValueRaw = currentRaw;
-            Log(L"vscode_settings: [%hs] enabling label -- set window.title (previously %ls)", section.c_str(),
-                entry.found ? L"had a value" : L"was unset");
+            Log(L"vscode_settings: [%hs] %ls -- set %hs (previously %ls)", setting.stateKey.c_str(), setting.what,
+                setting.jsonKey, entry.found ? L"had a value" : L"was unset");
         }
+        st.writtenValueRaw = setting.desiredJson;
         body = entry.found
-            ? body.substr(0, entry.valueStart) + kDesiredValueJson + body.substr(entry.valueEnd)
-            : InsertTopLevelKey(body, kWindowTitleKey, kDesiredValueJson);
+            ? body.substr(0, entry.valueStart) + setting.desiredJson + body.substr(entry.valueEnd)
+            : InsertTopLevelKey(body, setting.jsonKey, setting.desiredJson);
         changed = true;
     } else {
         if (!st.managed) return false; // this app never took ownership here -- nothing to restore
-        if (!entry.found || (currentRaw != kDesiredValueJson && currentRaw != kLegacyValueJson)) {
-            Log(L"vscode_settings: [%hs] window.title changed externally since we set it -- leaving as-is, "
+        if (!ours) {
+            Log(L"vscode_settings: [%hs] %hs changed externally since we set it -- leaving as-is, "
                 L"dropping ownership",
-                section.c_str());
+                setting.stateKey.c_str(), setting.jsonKey);
         } else if (st.hadKey) {
             body = body.substr(0, entry.valueStart) + st.originalValueRaw + body.substr(entry.valueEnd);
             changed = true;
-            Log(L"vscode_settings: [%hs] disabling label -- restored original window.title", section.c_str());
+            Log(L"vscode_settings: [%hs] no longer %ls -- restored the original %hs", setting.stateKey.c_str(),
+                setting.what, setting.jsonKey);
         } else {
             body = RemoveTopLevelKey(body, entry);
             changed = true;
-            Log(L"vscode_settings: [%hs] disabling label -- removed window.title (didn't exist before)",
-                section.c_str());
+            Log(L"vscode_settings: [%hs] no longer %ls -- removed %hs (didn't exist before)",
+                setting.stateKey.c_str(), setting.what, setting.jsonKey);
         }
         st.managed = false;
         st.hadKey = false;
         st.originalValueRaw.clear();
+        st.writtenValueRaw.clear();
     }
 
     if (changed) content = bom + body;
@@ -385,25 +435,53 @@ bool ApplyToContent(std::map<std::string, TargetState>& states, const std::strin
 // `userDir` is a VS Code "User" settings folder on Windows; does nothing if
 // it doesn't exist (that VS Code variant isn't installed).
 void ApplyToWindowsDir(std::map<std::string, TargetState>& states, const std::wstring& userDir,
-                       const std::string& section, bool enable) {
+                       const ManagedSetting& setting, bool enable) {
     if (!DirectoryExists(userDir)) return;
     std::wstring settingsPath = userDir + L"\\settings.json";
     std::string content = ReadFileBytes(settingsPath);
-    if (ApplyToContent(states, section, enable, content)) WriteFileBytes(settingsPath, content);
+    if (ApplyToContent(states, setting, enable, content)) WriteFileBytes(settingsPath, content);
+}
+
+// Both VS Code variants' User folders, by the state-file section each is
+// recorded under. Insiders keeps its own settings.json and its own state.
+std::vector<std::pair<std::string, std::wstring>> UserDirs() {
+    wchar_t appDataBuf[MAX_PATH];
+    DWORD n = GetEnvironmentVariableW(L"APPDATA", appDataBuf, MAX_PATH);
+    if (n == 0 || n >= MAX_PATH) {
+        Log(L"vscode_settings: %%APPDATA%% not available");
+        return {};
+    }
+    std::wstring appData(appDataBuf);
+    return {{"Code", appData + L"\\Code\\User"}, {"CodeInsiders", appData + L"\\Code - Insiders\\User"}};
 }
 
 } // namespace
 
 void SyncWindowTitleSetting(bool enableLabel) {
-    wchar_t appDataBuf[MAX_PATH];
-    DWORD n = GetEnvironmentVariableW(L"APPDATA", appDataBuf, MAX_PATH);
     std::map<std::string, TargetState> states = LoadState();
-    if (n == 0 || n >= MAX_PATH) {
-        Log(L"vscode_settings: %%APPDATA%% not available");
-    } else {
-        std::wstring appData(appDataBuf);
-        ApplyToWindowsDir(states, appData + L"\\Code\\User", "Code", enableLabel);
-        ApplyToWindowsDir(states, appData + L"\\Code - Insiders\\User", "CodeInsiders", enableLabel);
+    for (const auto& dir : UserDirs()) {
+        ManagedSetting setting;
+        setting.stateKey = dir.first;
+        setting.jsonKey = kWindowTitleKey;
+        setting.desiredJson = kDesiredValueJson;
+        setting.ownValuesJson = {kLegacyValueJson};
+        setting.what = L"showing the repo/branch label";
+        ApplyToWindowsDir(states, dir.second, setting, enableLabel);
+    }
+    SaveState(states);
+}
+
+void SyncNewWindowProfileSetting(const std::wstring& vscodeProfileName) {
+    std::map<std::string, TargetState> states = LoadState();
+    for (const auto& dir : UserDirs()) {
+        ManagedSetting setting;
+        // A section of its own per variant, so this key's ownership is
+        // tracked apart from window.title's in the same state file.
+        setting.stateKey = dir.first + ":" + kNewWindowProfileKey;
+        setting.jsonKey = kNewWindowProfileKey;
+        setting.desiredJson = JsonStringLiteral(vscodeProfileName);
+        setting.what = L"pinning new windows to the fallback account's VS Code profile";
+        ApplyToWindowsDir(states, dir.second, setting, !vscodeProfileName.empty());
     }
     SaveState(states);
 }
