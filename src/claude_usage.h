@@ -35,6 +35,7 @@ struct ClaudeUsageSnapshot {
     long long fetchedAt = 0;          // Unix seconds of that fetch
     std::wstring error;               // why the latest attempt failed, empty if it succeeded
     bool transientError = false;      // that failure was the API being unreachable, after retries
+    bool retryPending = false;        // that failure has another renewal attempt due before it is an answer
     long long errorAt = 0;
 };
 

@@ -91,6 +91,10 @@ struct FetchResult {
     ClaudeUsageLimit session, weekly;
     std::wstring error;
     bool transientError = false; // the API couldn't be reached, see TransientWinHttpError
+    // A renewal of the expired login failed, but another attempt is due
+    // before that is an answer (see RenewState). Keeps a failure the app is
+    // still working on out of the warnings.
+    bool retryPending = false;
     std::wstring note; // something worth logging that isn't a failure (a renewed login)
 };
 
@@ -415,21 +419,55 @@ bool HasLoginToken(const std::wstring& dir) {
 
 FetchResult FetchClaudeUsageOnce(HANDLE stop, const std::wstring& dir);
 
+// How many times one expired token's renewal is attempted, and how long
+// apart. A renewal that doesn't take is not necessarily an answer: it can
+// be a Claude Code run that got as far as its own argument error without
+// refreshing the token, which the next run a couple of minutes later gets
+// past. Before this, the first attempt was the only one -- one failure left
+// the meter unreadable until something else rewrote the login file, which
+// cost 5 hours of it on 2026-12-11 (see
+// bugs/2026-12-11-usage-renewal-not-retried.md). The spacing matters
+// because a failed fetch polls the login file and refetches as soon as it
+// changes, so attempts are not paced by the refresh interval on their own.
+const int kMaxRenewAttempts = 4;
+const long long kRenewRetrySeconds = 120;
+
+// What has been tried for one worker's current expired token.
+struct RenewState {
+    long long expiresAt = 0;     // the expired token the counts below are about
+    int attempts = 0;            // renewals run for it
+    long long lastAttemptAt = 0; // UnixNow() of the last one
+    bool answered = false;       // don't try again: the renewal was refused outright
+};
+
 // One fetch for the profile with config folder `dir` and environment
 // `environment`. When the login has expired, has Claude Code renew it (see
-// RunClaudeCodeToRenewLogin) and fetches again -- once per expired token
-// (`renewTriedFor`, the expiresAt last tried), so a renewal that doesn't
-// work isn't retried every fetch. Doesn't log: it runs on a worker thread.
+// RunClaudeCodeToRenewLogin) and fetches again -- up to kMaxRenewAttempts
+// times per expired token, kRenewRetrySeconds apart, so one attempt that
+// doesn't take isn't the end of it and a renewal that never works isn't run
+// on every fetch either. Doesn't log: it runs on a worker thread.
 FetchResult FetchClaudeUsage(HANDLE stop, const std::wstring& dir, const std::wstring& environment,
-                            long long& renewTriedFor) {
+                            RenewState& renew) {
     FetchResult r = FetchClaudeUsageOnce(stop, dir);
     long long expiredAt = r.ok ? 0 : ReadLoginExpiry(dir);
-    if (r.ok || expiredAt <= 0 || expiredAt / 1000 > UnixNow() || expiredAt == renewTriedFor) return r;
-    renewTriedFor = expiredAt;
+    if (r.ok || expiredAt <= 0 || expiredAt / 1000 > UnixNow()) return r;
+    // A different expired token is a fresh subject: start its count over.
+    if (expiredAt != renew.expiresAt) renew = {expiredAt, 0, 0, false};
+    if (renew.answered || renew.attempts >= kMaxRenewAttempts) return r;
+    if (renew.attempts > 0 && UnixNow() - renew.lastAttemptAt < kRenewRetrySeconds) {
+        r.retryPending = true;
+        return r;
+    }
+    renew.attempts++;
+    renew.lastAttemptAt = UnixNow();
+    bool more = renew.attempts < kMaxRenewAttempts;
+    r.retryPending = more;
 
     std::wstring exe, said;
     if (!RunClaudeCodeToRenewLogin(environment, exe, said)) {
         r.error += L" -- and the app couldn't renew it: " + said;
+        r.retryPending = false; // nothing to run: another attempt would fail the same way
+        renew.answered = true;
         return r;
     }
     long long now = ReadLoginExpiry(dir);
@@ -439,15 +477,22 @@ FetchResult FetchClaudeUsage(HANDLE stop, const std::wstring& dir, const std::ws
         if (!HasLoginToken(dir)) {
             r.error += L" -- running Claude Code (" + exe + L") to renew it signed this profile out instead (the "
                        L"renewal was refused) -- sign in with /login in Claude Code as this profile";
+            r.retryPending = false;
+            renew.answered = true;
         } else {
             r.error += L" -- running Claude Code (" + exe + L") to renew it didn't" +
                        (said.empty() ? L"" : L"; it said: " + said);
+            if (!more) {
+                r.error += FormatError(L" (%d attempts, the last %lld minutes after the first)", renew.attempts,
+                                       (long long)(kRenewRetrySeconds * (kMaxRenewAttempts - 1) / 60));
+            }
         }
         return r;
     }
     FetchResult renewed = FetchClaudeUsageOnce(stop, dir);
     renewed.note = L"renewed the expired login (it had expired at " + FormatUsageLocalTime(expiredAt / 1000) +
-                   L") by running Claude Code: " + exe;
+                   L") by running Claude Code: " + exe +
+                   (renew.attempts > 1 ? FormatError(L" (on attempt %d)", renew.attempts) : L"");
     return renewed;
 }
 
@@ -543,9 +588,11 @@ void Report(Worker& w, const FetchResult& r) {
         w.snapshot.fetchedAt = now;
         w.snapshot.error.clear();
         w.snapshot.transientError = false;
+        w.snapshot.retryPending = false;
     } else {
         w.snapshot.error = r.error;
         w.snapshot.transientError = r.transientError;
+        w.snapshot.retryPending = r.retryPending;
         w.snapshot.errorAt = now;
     }
     w.seq++;
@@ -558,10 +605,10 @@ DWORD WINAPI WorkerThread(LPVOID param) {
     delete (std::shared_ptr<Worker>*)param;
     Worker& w = *owned;
     DWORD intervalMs = (DWORD)w.intervalMinutes * 60 * 1000;
-    long long renewTriedFor = 0;
+    RenewState renew;
     bool failed = false;
     do {
-        FetchResult r = FetchClaudeUsage(w.stopEvent, w.configDir, w.environment, renewTriedFor);
+        FetchResult r = FetchClaudeUsage(w.stopEvent, w.configDir, w.environment, renew);
         failed = !r.ok;
         Report(w, r);
     } while (!WaitForNextFetch(w.stopEvent, intervalMs, failed, w.configDir));
@@ -662,10 +709,18 @@ void ProcessClaudeUsageResults() {
             // it only warns (and badges the tray) once it has survived a
             // whole refresh interval; every other failure is an answer and
             // warns the first time it is seen.
-            bool warn = s.transientError ? w->failures == 2 : s.error != w->loggedError;
+            // A failure with a renewal attempt still due is the same kind
+            // of mid-flight state and is not warned about at all yet: the
+            // app is still working on it, and the attempt that renews it
+            // leaves nothing to report (see FetchClaudeUsage).
+            bool warn = s.retryPending ? false : s.transientError ? w->failures == 2 : s.error != w->loggedError;
             if (warn) {
                 LogWarn(L"claude_usage: can't read Claude usage for %ls: %ls%ls", who.c_str(), s.error.c_str(),
                         s.transientError ? L" -- still unreachable a refresh later" : L"");
+            } else if (s.retryPending) {
+                LogDiag(L"claude_usage: couldn't read Claude usage for %ls: %ls -- renewing the expired login "
+                        L"again shortly",
+                        who.c_str(), s.error.c_str());
             } else if (w->failures == 1) {
                 LogDiag(L"claude_usage: couldn't read Claude usage for %ls: %ls -- trying again at the next refresh",
                         who.c_str(), s.error.c_str());
