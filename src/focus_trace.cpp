@@ -98,6 +98,17 @@ void DescribeWindowForLog(HWND hwnd, wchar_t* buf, size_t bufChars) {
                  cls, title, pid, IsIconic(hwnd) ? 1 : 0, IsWindowVisible(hwnd) ? 1 : 0);
 }
 
+// A denied request whose target took the foreground anyway (see
+// FlashStopTimerProc) did not leave anything highlighted, so neither queue
+// should keep it as evidence of one: the request queue's `granted` and the
+// foreground queue's `deniedRequestBehind` are what the storm checks read.
+static void MarkDenialLanded(DWORD tick, HWND target, const wchar_t* reason) {
+    for (FocusAttempt& a : g_attempts)
+        if (a.tick == tick && a.target == target) a.granted = true;
+    for (FocusAttempt& a : g_foregroundChanges)
+        if (a.target == target && a.deniedRequestBehind && a.reason == reason) a.deniedRequestBehind = false;
+}
+
 static void PruneOlderThanWindow(std::deque<FocusAttempt>& q, DWORD now, DWORD windowMs) {
     while (!q.empty() && !WithinMs(now, q.front().tick, windowMs)) q.pop_front();
 }
@@ -222,30 +233,82 @@ static void CancelTaskbarFlash(HWND target) {
 // SetHudClickActivates), so a denial reaching this point is back to being
 // the exception it is reported as.
 static const UINT kFlashStopSettleDelayMs = 250;
-static std::unordered_map<UINT_PTR, HWND> g_flashStopTimers;
 
+// Everything the deferred verdict below needs about one refused request.
+// The descriptions are copied rather than pointed at: the window can be
+// gone by the time the settle pass runs, and the log line is more use with
+// the title it had when it was asked for.
+struct DeniedRequest {
+    HWND target = nullptr;
+    DWORD tick = 0;
+    DWORD lastError = 0;
+    bool weHeldForeground = false;
+    const wchar_t* reason = L"";
+    wchar_t targetDesc[400] = {};
+    wchar_t beforeDesc[400] = {};
+};
+static std::unordered_map<UINT_PTR, DeniedRequest> g_flashStopTimers;
+
+static void WarnFocusDenied(const DeniedRequest& d, const wchar_t* when) {
+    LogWarn(L"focus denied: SetForegroundWindow for reason=[%ls] was refused (lastError=%lu, "
+            L"weHeldForeground=%d) and the target %ls -- Windows put that window's taskbar button into the "
+            L"flashing wants-attention state instead of activating it; cancelling that highlight. The "
+            L"activation itself is lost, not retried. foreground was: %ls. target: %ls",
+            d.reason, d.lastError, d.weHeldForeground ? 1 : 0, when, d.beforeDesc, d.targetDesc);
+}
+
+// The settle pass, which is also where a denial is finally judged.
+//
+// A refusal is not proof the activation was lost. SetForegroundWindow can
+// return FALSE and the target still arrive as the foreground a moment
+// later, which is what happened on 2026-12-10 at 13:49:04: the refused
+// hud-click's own target was the very next `foreground ->` line in the log,
+// inside the attribution window, and the app warned that a click had been
+// dropped when nothing had been (see
+// bugs/2026-12-11-focus-denied-that-landed.md). That is the same shape as
+// the minimized-restore case below, so it gets the same treatment: wait
+// the settle delay, then warn only if the window really did not come
+// forward. Nothing is lost by waiting -- the flash is already cancelled
+// inline, and 250ms earlier in the log changes nothing for a human reading
+// it afterwards.
 static void CALLBACK FlashStopTimerProc(HWND, UINT, UINT_PTR idEvent, DWORD) {
     KillTimer(nullptr, idEvent);
     auto it = g_flashStopTimers.find(idEvent);
     if (it == g_flashStopTimers.end()) return;
-    HWND target = it->second;
+    DeniedRequest d = it->second;
     g_flashStopTimers.erase(it);
-    CancelTaskbarFlash(target);
+    CancelTaskbarFlash(d.target);
     // Logged because the effect is not otherwise observable: no Win32 call
     // reports whether a taskbar button is flashing (the same reason this
     // file exists at all), so this line is the only evidence the settle
     // pass ran. Cheap -- it happens only after a denial.
     Log(L"focus denied: taskbar highlight cancelled again after %ums (settle pass), hwnd=%p",
-        kFlashStopSettleDelayMs, target);
+        kFlashStopSettleDelayMs, d.target);
+    if (d.target && IsWindow(d.target) && GetForegroundWindow() == d.target) {
+        Log(L"focus request reason=[%ls] was refused, but the target took the foreground within %ums anyway -- "
+            L"the activation was not lost, so this is not reported as a denial. target: %ls",
+            d.reason, kFlashStopSettleDelayMs, d.targetDesc);
+        MarkDenialLanded(d.tick, d.target, d.reason);
+        return;
+    }
+    wchar_t when[80] = {};
+    _snwprintf_s(when, 80, _TRUNCATE, L"had not taken the foreground %ums later", kFlashStopSettleDelayMs);
+    WarnFocusDenied(d, when);
 }
 
 // Thread timer (no window handle), matching ScheduleLabelUpdate in
 // tracking.cpp -- the callback runs on this app's own message loop, so
 // g_flashStopTimers needs no locking.
-static void CancelTaskbarFlashNowAndAfterSettling(HWND target) {
-    CancelTaskbarFlash(target);
+static void CancelTaskbarFlashAndJudgeAfterSettling(const DeniedRequest& denial) {
+    CancelTaskbarFlash(denial.target);
     UINT_PTR id = SetTimer(nullptr, 0, kFlashStopSettleDelayMs, FlashStopTimerProc);
-    if (id) g_flashStopTimers[id] = target;
+    // No timer means no deferred verdict, so report it now rather than
+    // letting a dropped activation go unsaid.
+    if (!id) {
+        WarnFocusDenied(denial, L"could not be re-checked (no timer)");
+        return;
+    }
+    g_flashStopTimers[id] = denial;
 }
 
 // A minimized target is the one case where a denial means nothing, and the
@@ -329,13 +392,18 @@ bool RequestForeground(HWND target, FocusTargetKind kind, const wchar_t* reason)
     // gets a warning of its own rather than only counting toward a burst --
     // a single VS Code window left highlighted is still this app
     // misbehaving, and one occurrence never reaches kStormDistinctTargets.
+    // The warning itself waits for the settle pass, which is what decides
+    // whether the activation was really lost (see FlashStopTimerProc).
     if (!ok && kind == FocusTargetKind::ExternalWindow) {
-        CancelTaskbarFlashNowAndAfterSettling(target);
-        LogWarn(L"focus denied: SetForegroundWindow for reason=[%ls] was refused (lastError=%lu, "
-                L"weHeldForeground=%d) -- Windows put that window's taskbar button into the flashing "
-                L"wants-attention state instead of activating it; cancelling that highlight. The "
-                L"activation itself is lost, not retried. foreground was: %ls. target: %ls",
-                reason, lastError, weAreForeground ? 1 : 0, beforeDesc, targetDesc);
+        DeniedRequest denial;
+        denial.target = target;
+        denial.tick = now;
+        denial.lastError = lastError;
+        denial.weHeldForeground = weAreForeground;
+        denial.reason = reason;
+        wcsncpy_s(denial.targetDesc, targetDesc, _TRUNCATE);
+        wcsncpy_s(denial.beforeDesc, beforeDesc, _TRUNCATE);
+        CancelTaskbarFlashAndJudgeAfterSettling(denial);
     }
 
     g_lastRequestTick = now;
