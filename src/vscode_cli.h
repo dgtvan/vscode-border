@@ -78,6 +78,13 @@ struct ReopenWindow {
 void CloseAndReopenVSCodeWindows(const std::vector<ReopenWindow>& windows, bool waitForVSCodeExit,
                                  const wchar_t* reason);
 
+// Whether a CloseAndReopenVSCodeWindows batch is still waiting: windows have
+// been asked to close and not all of them have been opened again yet. This
+// is what counts as "busy" for a close request from an install (see the App
+// deployment standard, section 4.4) -- ending the app here would leave the
+// windows closed with nothing left to reopen them.
+bool IsReopeningVSCodeWindows();
+
 // Asks every window in `targets` to close, after an OK/Cancel confirmation
 // owned by `owner`. WM_CLOSE is the same request as the window's own X
 // button, so VS Code still gets to prompt about unsaved changes per window.

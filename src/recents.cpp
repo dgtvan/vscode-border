@@ -14,7 +14,7 @@
 namespace {
 
 std::wstring GetRecentsFilePath() {
-    return GetExeDir() + L"\\recents.ini";
+    return GetDataDir() + L"\\recents.ini";
 }
 
 std::wstring ToLowerCopy(const std::wstring& s) {

@@ -52,7 +52,7 @@ std::wstring WidenAscii(const std::string& s) {
 }
 
 std::wstring GetStateFilePath() {
-    return GetExeDir() + L"\\project_list_hud_positions.ini";
+    return GetDataDir() + L"\\project_list_hud_positions.ini";
 }
 
 struct PlacementRecord {

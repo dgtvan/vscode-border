@@ -12,7 +12,7 @@
 namespace {
 
 std::wstring GetFavouritesFilePath() {
-    return GetExeDir() + L"\\favourites.ini";
+    return GetDataDir() + L"\\favourites.ini";
 }
 
 std::wstring ToLowerCopy(const std::wstring& s) {

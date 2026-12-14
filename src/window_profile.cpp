@@ -19,7 +19,7 @@ std::map<HWND, Assignment> g_assignments;
 std::vector<Pending> g_pending;
 bool g_loaded = false;
 ULONGLONG g_nextRequest = 0;
-std::wstring StatePath() { return GetExeDir() + L"\\window_profiles.ini"; }
+std::wstring StatePath() { return GetDataDir() + L"\\window_profiles.ini"; }
 Assignment Identity(HWND window) {
     Assignment a;
     if (!IsWindow(window)) return a;

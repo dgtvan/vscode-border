@@ -1550,7 +1550,11 @@ int wmain(int argc, wchar_t** argv) {
         std::wstring id;
         return ResolveLaunchedWindowProfile(window, L"", L"", id) && id == argv[3] ? 0 : 1;
     }
+    // The test exe is its own data folder: it runs in a fresh temporary
+    // directory (see run.ps1), so every path the app resolves under
+    // --data-dir lands beside it and is thrown away with it.
     std::wstring dir = GetExeDir();
+    SetDataDir(dir);
     ProtocolTests();
     ConfigTests(dir);
     MigrationTests(dir);

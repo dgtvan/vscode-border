@@ -20,7 +20,7 @@ static std::vector<COLORREF> DefaultPalette() {
 }
 
 std::wstring GetConfigPath() {
-    return GetExeDir() + L"\\config.ini";
+    return GetDataDir() + L"\\config.ini";
 }
 
 static std::vector<std::string> SplitChar(const std::string& s, char delim) {

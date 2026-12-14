@@ -31,42 +31,59 @@ std::wstring SettingsPathOf(const std::wstring& configDir) {
     return configDir + L"\\settings.json";
 }
 
-// Every profile's hooks run the one script next to the exe, so their
-// status files all land in one folder.
+// Every profile's hooks run the one script shipped with the build, and are
+// all told the same data folder, so their status files land in one place.
 std::wstring GetStatusDir() {
-    return GetExeDir() + L"\\claude_status";
+    return GetDataDir() + L"\\claude_status";
 }
 
 // The settings files this app has installed hooks into, one escaped line
 // each (text_util.h, same convention as label_aliases.ini) -- so a profile
 // dropped from config.ini still gets its hooks removed.
 std::wstring GetManifestPath() {
-    return GetExeDir() + L"\\claude_hooks_installed.ini";
+    return GetDataDir() + L"\\claude_hooks_installed.ini";
+}
+
+// Quotes a path for the hook command line when it has a space in it, and
+// turns its backslashes into forward slashes. Both are load-bearing, not
+// cosmetic: Claude Code runs hook commands through Git Bash when it's
+// installed, which silently eats unquoted backslashes (see README.md), so
+// a backslash path would "install" successfully but never actually fire.
+std::wstring HookPathArg(std::wstring path) {
+    std::replace(path.begin(), path.end(), L'\\', L'/');
+    if (path.find(L' ') != std::wstring::npos) path = L"\"" + path + L"\"";
+    return path;
 }
 
 // The exact command string this app registers for every event -- the
 // PowerShell script branches on hook_event_name from stdin, so one script
-// path serves every event in kEventNames. Forward slashes are load-bearing, not
-// cosmetic: Claude Code runs hook commands through Git Bash when it's
-// installed, which silently eats unquoted backslashes (see README.md), so
-// a backslash path here would "install" successfully but never actually
-// fire. Quoted only when it has a space, so an existing install's command
-// stays the same string.
+// path serves every event in kEventNames. The script ships in the app
+// folder, which the next install replaces, so it is told where to write
+// through -DataDir rather than deriving it from its own location.
 std::string BuildExpectedCommand() {
-    std::wstring script = GetExeDir() + L"/claude_status_hook.ps1";
-    std::replace(script.begin(), script.end(), L'\\', L'/');
-    if (script.find(L' ') != std::wstring::npos) script = L"\"" + script + L"\"";
-    return WideToUtf8(L"powershell -NoProfile -File " + script);
+    return WideToUtf8(L"powershell -NoProfile -File " + HookPathArg(GetExeDir() + L"\\claude_status_hook.ps1") +
+                      L" -DataDir " + HookPathArg(GetDataDir()));
 }
 
-// Whether `command` is one this app installed, wherever the script was at
-// the time: a relocated install, or a profile folder copied from another
-// Windows account, whose entries point at a script that isn't this one.
+// Whether `command` is one this app installed, wherever the script and the
+// data folder were at the time: a relocated install, an install from before
+// -DataDir existed, or a profile folder copied from another Windows
+// account, whose entries point at a script that isn't this one.
 bool IsOwnHookCommand(const std::string& command) {
     const std::string prefix = "powershell -NoProfile -File ";
     if (command.compare(0, prefix.size(), prefix) != 0) return false;
-    std::string script = command.substr(prefix.size());
-    if (script.size() >= 2 && script.front() == '"' && script.back() == '"') script = script.substr(1, script.size() - 2);
+    // The script path is the first argument after the prefix: quoted when it
+    // has a space in it, otherwise up to the next space (the -DataDir that
+    // follows it, in a command this version wrote).
+    std::string rest = command.substr(prefix.size());
+    std::string script;
+    if (!rest.empty() && rest.front() == '"') {
+        size_t close = rest.find('"', 1);
+        if (close == std::string::npos) return false;
+        script = rest.substr(1, close - 1);
+    } else {
+        script = rest.substr(0, rest.find(' '));
+    }
     const std::string name = "/claude_status_hook.ps1";
     return script.size() > name.size() && script.compare(script.size() - name.size(), name.size(), name) == 0;
 }

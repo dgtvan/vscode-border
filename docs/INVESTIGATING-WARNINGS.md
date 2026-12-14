@@ -28,7 +28,7 @@ Two specific traps, both of which have actually happened here:
   within a second and the badge comes straight back. You must remove the
   *cause*, then restart -- in that order.
 - **The cause may be state you didn't create.** A warning about a stale file
-  in `bin\claude_status\` is not fixed by correcting the code that will
+  in the data folder's `claude_status\` is not fixed by correcting the code that will
   write the *next* one. The already-stale file is its own separate cleanup,
   and until it is gone the app keeps warning about it.
 
@@ -47,14 +47,17 @@ were done.
 - `LogWarn` also flips `HasWarnings()` on, which is what puts the badge on
   the tray icon. So "the tray icon has a warning badge" and "there is a
   `[WARN]` line in this run's log" are the same event.
-- Logs live in `bin\logs\`, named
+- Logs live in `<data>\logs\`, where `<data>` is the app's data folder --
+  `%LOCALAPPDATA%\VanDang\VSCodeBorder\data` for the installed app (see
+  README.md's "Deployment"), or whatever `--data-dir` a test run was given.
+  They are named
   `vscode_border_<session-start-timestamp>_<part>.log`. One run produces
   many parts (rotation at ~5 MB); the timestamp is shared across all parts
   of a run, the trailing number increments. **The timestamp is the run, not
   the file.**
 - With `verbose_logging=true` a run generates megabytes per minute of
   `LogDiag` noise. Never read these files whole -- always filter first.
-- `bin\logs\claude_hook_events.log` is separate: it's written by
+- `<data>\logs\claude_hook_events.log` is separate: it's written by
   `claude_status_hook.ps1` (PowerShell, not the C++ app), append-only
   across all runs, one line per Claude Code hook invocation ever seen. It
   is the ground truth for anything about session status dots.
@@ -64,7 +67,7 @@ were done.
 ### 1. Find the warnings
 
 ```bash
-cd bin/logs
+cd "$LOCALAPPDATA/VanDang/VSCodeBorder/data/logs"
 # every distinct warning across every run, with counts
 grep -h "\[WARN\]" *.log | sed 's/^\[[0-9:]*\] //' | sort | uniq -c | sort -rn
 # which run(s) they came from
@@ -110,11 +113,13 @@ script, in a config file, in VS Code's own state).
 Warnings here are almost always about a file the app read. Go look at it
 and compare a bad one against a good one:
 
-- session status: `bin\claude_status\<session-id>.ini`
-- config: `bin\config.ini`
-- favourites / aliases: `bin\favourites.ini`, `bin\label_aliases.ini`
+All of them are in the data folder:
+
+- session status: `<data>\claude_status\<session-id>.ini`
+- config: `<data>\config.ini`
+- favourites / aliases: `<data>\favourites.ini`, `<data>\label_aliases.ini`
 - hook history for one session:
-  `grep "<session-id-prefix>" bin/logs/claude_hook_events.log`
+  `grep "<session-id-prefix>" "$LOCALAPPDATA/VanDang/VSCodeBorder/data/logs/claude_hook_events.log"`
 
 ### 5. Reproduce the mechanism, don't guess at it
 
@@ -129,9 +134,10 @@ Prefer a real measurement over a plausible story. Examples that worked:
   -- use `-File script.ps1 < payload.json`, or `Start-Process
   -RedirectStandardInput`).
 
-Copy the script to a scratch dir before testing it: it writes
-`claude_status\` and `logs\` relative to `$PSScriptRoot`, so running the
-repo copy in place pollutes real state.
+Give the script a scratch `-DataDir` when testing it: that is where it
+writes `claude_status\` and `logs\`, so passing the real data folder
+pollutes real state. (With no `-DataDir` it falls back to its own folder,
+which is how entries from before that parameter existed still work.)
 
 ### 6. Fix at the right layer
 
@@ -148,12 +154,11 @@ later), the fix usually belongs in whatever produced the bad state, not in
 - PowerShell syntax check:
   `[System.Management.Automation.PSParser]::Tokenize((Get-Content -Raw x.ps1), [ref]$errors)`
 - Exercise every branch you touched (success, failure, fallback).
-- `claude_status_hook.ps1` lives at the repo root; `bin\` holds a copy that
-  `build.ps1` overwrites on every build and that `~/.claude/settings.json`
-  actually points at. **Edit the root copy, then copy it into `bin\`** (or
-  rebuild) -- editing only the root copy changes nothing at runtime.
-- C++ changes need `powershell -ExecutionPolicy Bypass -File build.ps1`.
-  Script-only changes do not.
+- `claude_status_hook.ps1` lives at the repo root; the app folder holds the
+  copy that `~/.claude/settings.json` actually points at, and every install
+  replaces it. **Editing the root copy changes nothing at runtime** -- run
+  `deploy.cmd /quiet` to put it in place, script-only change or not.
+- C++ changes need the same `deploy.cmd /quiet`.
 
 ### 8. Expect the first diagnosis to be wrong
 
@@ -193,15 +198,18 @@ $h = [W]::FindWindow("VSCodeBorderAppWndClass", "VSCodeBorderApp")
 if ($h -ne [IntPtr]::Zero) { $null = [W]::SendMessage($h, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) }
 if ($old) { $old.WaitForExit(10000) | Out-Null }
 
-# 2. restart -- the single-instance mutex means the old one must be gone first
-Start-Process bin\vscode_border.exe -WorkingDirectory bin
+# 2. restart -- the single-instance mutex means the old one must be gone first.
+#    --data-dir is required: without it the app shows an error popup and exits.
+$app = "$env:LOCALAPPDATA\VanDang\VSCodeBorder\app"
+$data = "$env:LOCALAPPDATA\VanDang\VSCodeBorder\data"
+Start-Process "$app\vscode_border.exe" -ArgumentList '--data-dir', "`"$data`"" -WorkingDirectory $app
 Start-Sleep -Seconds 20
 
 # 3. check the CURRENT run only
-$newest = Get-ChildItem bin\logs\vscode_border_*.log |
+$newest = Get-ChildItem "$data\logs\vscode_border_*.log" |
     Sort-Object LastWriteTime | Select-Object -Last 1
 $sid = $newest.Name -replace '^vscode_border_(.+)_\d+\.log$','$1'
-$files = (Get-ChildItem "bin\logs\vscode_border_${sid}_*.log").FullName
+$files = (Get-ChildItem "$data\logs\vscode_border_${sid}_*.log").FullName
 "lines: $((Get-Content $files | Measure-Object -Line).Lines)"
 Select-String -Path $files -SimpleMatch "[WARN]"
 ```
@@ -317,7 +325,7 @@ so the surrounding log lines are the evidence, not any file on disk.
 To pull the whole picture for one incident:
 
 ```bash
-grep -E "focus |foreground |window launch|snapshot" bin/logs/vscode_border_<session>_*.log
+grep -E "focus |foreground |window launch|snapshot" "$LOCALAPPDATA/VanDang/VSCodeBorder/data/logs/vscode_border_<session>_*.log"
 ```
 
 Read it backwards from the warning. The `reason=[...]` tag on each line

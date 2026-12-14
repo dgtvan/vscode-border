@@ -1,7 +1,10 @@
 # Regression checks; no login or network required. All output is temporary.
 $ErrorActionPreference = 'Stop'
 $repoDir = Split-Path $PSScriptRoot -Parent
-$buildRoot = [IO.Path]::GetFullPath((Join-Path $repoDir 'bin'))
+# Inside the repo, because some checks need the test exe to sit in a git checkout (see codex_usage_tests.cpp's
+# alias-key checks), but not dist\ -- scripts\build.ps1 deletes that folder.
+$buildRoot = [IO.Path]::GetFullPath((Join-Path $repoDir '.test-runs'))
+New-Item -ItemType Directory -Force -Path $buildRoot | Out-Null
 $testOutDir = Join-Path $buildRoot ('test-run-' + [Guid]::NewGuid().ToString('N'))
 $compiler = (Get-Command g++.exe -ErrorAction Stop).Source
 $sourceNames = @('config', 'recents', 'hub_items', 'worktree_resolver', 'codex_usage', 'codex_usage_client', 'codex_usage_protocol', 'codex_provider', 'vscode_profiles', 'vscode_settings',

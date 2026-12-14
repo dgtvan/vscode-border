@@ -11,11 +11,21 @@ namespace {
 
 // ---- Icons ----
 
-// A config.ini path, made absolute (relative to config.ini's folder).
+// A config.ini path, made absolute. A relative one is looked for next to
+// config.ini itself (the data folder) and then in the app folder, which is
+// where the icon sets shipped with the build live -- so `profile-icons\...`
+// works out of the box while a user's own image sits with their config. The
+// data folder wins, so an image put there shadows a shipped one of the same
+// name. Neither present: the data folder's path is returned, and the caller
+// reports that one as unreadable.
 std::wstring ConfigRelativePath(const std::wstring& p) {
     if (p.empty()) return p;
     bool absolute = p.size() > 1 && (p[1] == L':' || (p[0] == L'\\' && p[1] == L'\\'));
-    return absolute ? p : GetExeDir() + L"\\" + p;
+    if (absolute) return p;
+    std::wstring inData = GetDataDir() + L"\\" + p;
+    if (GetFileAttributesW(inData.c_str()) != INVALID_FILE_ATTRIBUTES) return inData;
+    std::wstring inApp = GetExeDir() + L"\\" + p;
+    return GetFileAttributesW(inApp.c_str()) != INVALID_FILE_ATTRIBUTES ? inApp : inData;
 }
 
 // Whether an icon value is the image itself rather than a path to one: a

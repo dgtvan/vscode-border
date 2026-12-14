@@ -1,21 +1,31 @@
 # Claude Code hook script for vscode-border's project list HUD status dots.
-# Not meant to be edited in bin\ -- that copy is overwritten on every build
-# (see build.ps1); edit this file at the repo root instead.
+# Ships in the app folder, which every install replaces -- edit this file at
+# the repo root, never the installed copy.
 #
 # Configure in each Claude profile's settings.json (~/.claude/settings.json,
 # or $CLAUDE_CONFIG_DIR/settings.json) to run on SessionStart, UserPromptSubmit,
 # Stop, StopFailure, SessionEnd, PermissionRequest, Elicitation,
-# ElicitationResult, and SubagentStop, pointing at this file's path in bin\
-# (see README.md's "AI status indicator" section for the exact JSON).
+# ElicitationResult, and SubagentStop, pointing at this file's installed path
+# (see README.md's "AI status indicator" section for the exact JSON). The app
+# writes those entries itself, including the -DataDir below.
 #
-# Writes one file per Claude Code session -- bin\claude_status\<session_id>.ini
+# Writes one file per Claude Code session -- <data>\claude_status\<session_id>.ini
 # -- read by src/claude_provider.cpp. One file per session (not one shared
 # file) means concurrent sessions never race on the same file.
+#
+# -DataDir is the app's data folder (the --data-dir it was started with): the
+# app folder is read-only, so everything this script writes goes there. An
+# entry written before -DataDir existed passes nothing, and falls back to
+# this script's own folder, which is where that version of the app kept its
+# data too.
 #
 # Design rule: the status written here follows Claude Code as a whole -- a
 # turn in progress, or background work it is still tracking for the session --
 # never our own idea of "busy". See docs/ARCHITECTURE.md, "AI status: follow
 # Claude Code, background work included".
+param([string]$DataDir)
+
+if (-not $DataDir) { $DataDir = $PSScriptRoot }
 
 $ErrorActionPreference = "SilentlyContinue"
 
@@ -31,8 +41,8 @@ $ErrorActionPreference = "SilentlyContinue"
 # file alone can't reveal that -- this log can, since every event is kept,
 # in the order this script actually observed them. Cross-reference against
 # src/claude_provider.cpp's LogDiag output (config.ini's verbose_logging)
-# and the corresponding bin\claude_status\<session_id>.ini file's content.
-$hookLogDir = Join-Path $PSScriptRoot "logs"
+# and the corresponding <data>\claude_status\<session_id>.ini file's content.
+$hookLogDir = Join-Path $DataDir "logs"
 if (-not (Test-Path $hookLogDir)) { New-Item -ItemType Directory -Path $hookLogDir -Force | Out-Null }
 $hookLogFile = Join-Path $hookLogDir "claude_hook_events.log"
 
@@ -67,7 +77,7 @@ try {
     exit 0
 }
 
-$statusDir = Join-Path $PSScriptRoot "claude_status"
+$statusDir = Join-Path $DataDir "claude_status"
 
 if (-not $data.session_id) {
     Write-HookEventLog "event=$($data.hook_event_name) session=MISSING"

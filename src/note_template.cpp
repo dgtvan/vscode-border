@@ -9,7 +9,7 @@
 namespace {
 
 std::wstring GetTemplateFilePath() {
-    return GetExeDir() + L"\\note_templates.ini";
+    return GetDataDir() + L"\\note_templates.ini";
 }
 
 std::wstring Trim(const std::wstring& s) {

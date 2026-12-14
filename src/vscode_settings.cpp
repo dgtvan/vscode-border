@@ -67,7 +67,7 @@ struct ManagedSetting {
 // ---------------------------------------------------------------------------
 
 std::wstring GetStateFilePath() {
-    return GetExeDir() + L"\\window_title_state.ini";
+    return GetDataDir() + L"\\window_title_state.ini";
 }
 
 bool DirectoryExists(const std::wstring& path) {

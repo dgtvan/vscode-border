@@ -11,7 +11,7 @@
 namespace {
 
 std::wstring GetAliasFilePath() {
-    return GetExeDir() + L"\\label_aliases.ini";
+    return GetDataDir() + L"\\label_aliases.ini";
 }
 
 std::map<std::wstring, std::wstring> LoadAll() {

@@ -13,11 +13,11 @@
 namespace {
 
 std::wstring GetNoteFilePath() {
-    return GetExeDir() + L"\\notes.ini";
+    return GetDataDir() + L"\\notes.ini";
 }
 
 std::wstring GetPopoverSizeFilePath() {
-    return GetExeDir() + L"\\note_popover.ini";
+    return GetDataDir() + L"\\note_popover.ini";
 }
 
 // Smallest size worth storing/restoring -- below this the text box and the

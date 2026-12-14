@@ -1,5 +1,20 @@
 # vscode-border
 
+## Deployment
+
+This app follows the App deployment standard v2.5
+(https://github.com/dgtvan/local-app-deployment-strategy).
+
+After every change to the app that builds cleanly, deploy it from the repo root (sandbox disabled):
+
+    cmd //c deploy.cmd /quiet
+
+Keep that command relative. Never write an absolute path to this repo in it or anywhere else: the working
+folder gets renamed, moved and cloned.
+
+Report the result in one line by exit code: 0 installed and running - 3 the app is busy, ask the user to close
+it and run again - 1 error (show output). Never pass -Force unless the user asks.
+
 ## Bug records (`bugs/`)
 
 Every bug fix gets a record in `bugs/`, so it's possible to trace back later what went wrong, how it was
@@ -22,6 +37,6 @@ those other changes, even when they are committed in the same session as a bug f
 - Record evidence as facts: the log lines, snapshot numbers or reproduction steps that showed the cause.
   Keep only the parts that prove the point.
 - Say plainly what was and wasn't verified (e.g. "not re-tested on a 150% monitor").
-- This repo is public. Records follow `the personal-projects CLAUDE.md`: logs and snapshots hold real window
+- This repo is public. Records follow the personal-projects CLAUDE.md: logs and snapshots hold real window
   titles, folder, repo and branch names, so replace them with placeholders (`[project-a]`,
   `D:\Work\example-service`) before quoting.

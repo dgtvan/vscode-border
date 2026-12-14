@@ -31,7 +31,7 @@ machine-readable form of it.**
 
 | | |
 |---|---|
-| Location | `<repo>\bin\vscb.exe`, next to `vscode_border.exe`. Call it by full path unless `bin\` is on `PATH`. |
+| Location | `%LOCALAPPDATA%\VanDang\VSCodeBorder\app\vscb.exe`, next to `vscode_border.exe` in the app folder. Call it by full path: the app folder is not on `PATH`. |
 | Arguments | See the command reference below. Order of options doesn't matter. |
 | `--json` | Always pass it from a program. Without it the output is a human-readable table whose layout is not a contract. |
 | stdout | The answer. With `--json`, exactly one JSON object followed by a newline. |
@@ -92,7 +92,7 @@ The whole intended flow: look at the accounts, pick one for the task, open
 the folder as it.
 
 ```powershell
-$vscb = 'D:\Src\example\bin\vscb.exe'
+$vscb = "$env:LOCALAPPDATA\VanDang\VSCodeBorder\app\vscb.exe"
 
 $accounts = (& $vscb profiles list --enabled-only --json | ConvertFrom-Json).profiles
 if ($LASTEXITCODE -ne 0) { throw 'vscode-border is not available' }
@@ -108,9 +108,9 @@ if ($LASTEXITCODE -ne 0) { throw $result.error.message }
 ```
 
 ```python
-import json, subprocess
+import json, os, subprocess
 
-VSCB = r"D:\Src\example\bin\vscb.exe"
+VSCB = os.path.expandvars(r"%LOCALAPPDATA%\VanDang\VSCodeBorder\app\vscb.exe")
 
 def vscb(*args):
     """Returns (exit_code, parsed_json). Never raises on a CLI-level failure."""
@@ -422,7 +422,7 @@ recreated at the same path -- keeps its place.
 Whether the app is running, and which version answered.
 
 ```json
-{"protocol_version": "1", "pid": 29060, "exe": "D:\\Src\\example\\bin\\vscode_border.exe",
+{"protocol_version": "1", "pid": 29060, "exe": "C:\\Users\\me\\AppData\\Local\\VanDang\\VSCodeBorder\\app\\vscode_border.exe",
  "uptime_seconds": 0, "tracked_windows": 0, "profiles": 3}
 ```
 

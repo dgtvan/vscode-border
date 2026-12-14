@@ -275,6 +275,10 @@ void CALLBACK ReopenTimerProc(HWND, UINT, UINT_PTR id, DWORD) {
 
 } // namespace
 
+bool IsReopeningVSCodeWindows() {
+    return !g_reopenBatches.empty();
+}
+
 void CloseAndReopenVSCodeWindows(const std::vector<ReopenWindow>& windows, bool waitForVSCodeExit,
                                  const wchar_t* reason) {
     ReopenBatch batch;

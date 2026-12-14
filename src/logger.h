@@ -3,7 +3,7 @@
 #include <string>
 
 // Writes a timestamped line to the current session's log file, under
-// logs\ next to the exe (same folder as config.ini). Each app startup
+// logs\ in the data folder (same folder as config.ini). Each app startup
 // begins a new file rather than truncating -- see logger.cpp for the
 // naming scheme and rotation/retention rules. printf-style formatting,
 // wide strings.

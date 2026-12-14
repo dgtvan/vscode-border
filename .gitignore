@@ -1,2 +1,9 @@
-# Build output (produced by build.ps1)
+# Build output (produced by scripts\build.ps1)
+/dist/
+
+# Pre-deployment-standard build output; kept ignored so an existing working
+# copy's bin\ (the old install and its data) doesn't show up as untracked.
 /bin/
+
+# Temporary test builds (produced by tests\run.ps1)
+/.test-runs/

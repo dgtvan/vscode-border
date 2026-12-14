@@ -26,27 +26,32 @@ still a periodic rescan and what alternatives were considered), see
 numbers and the optimizations that came out of them, see
 [docs/PERFORMANCE.md](docs/PERFORMANCE.md).
 
-## Build
+## Install
 
 Requires the WinLibs MinGW-w64 g++ toolchain (installed via
-`winget install BrechtSanders.WinLibs.POSIX.UCRT`).
+`winget install BrechtSanders.WinLibs.POSIX.UCRT`). Then, from the repo:
 
-```powershell
-powershell -ExecutionPolicy Bypass -File build.ps1
+```
+deploy.cmd
 ```
 
-Produces `bin\vscode_border.exe` and `bin\vscb.exe` (both statically
-linked -- no MinGW runtime DLLs needed) and copies the default `config.ini` into
-`bin\` if one isn't already there. Use `build.ps1 -OutputName
-vscode_border.unified.exe` to stage a build while the current executable is
-running, and `build.ps1 -Targets Cli` (or `-Targets App`) to build just one of
-the two.
+That builds, uninstalls and installs in one go -- all an update needs. It is
+the only thing you run by hand; `build.cmd`, `install.cmd` and
+`uninstall.cmd` are the individual steps, for when you want just one of them.
+Deployment follows the [App deployment standard
+v2.5](https://github.com/dgtvan/local-app-deployment-strategy); see
+[Deployment](#deployment) below for the folders, the start-at-sign-in entry
+and what the scripts will and won't do.
+
+The build produces `dist\vscode_border.exe` and `dist\vscb.exe` (both
+statically linked -- no MinGW runtime DLLs needed), the Claude Code hook
+script and `config.default.ini`. The install copies all four into the app
+folder.
 
 ## Run
 
-```powershell
-Start-Process bin\vscode_border.exe
-```
+It starts at sign-in and right after an install, and is also in the Start
+Menu as **VS Code Border**. Nothing else needs doing.
 
 It runs in the background with a tray icon (right-click for **Close All
 Windows** / **Restart All Windows** / **Hide Borders and Hub** / **Reload
@@ -63,13 +68,12 @@ but can't come back.
 **Hide Borders and Hub** is a checkable toggle that quickly hides
 every border overlay and the project list HUD together; it isn't saved, so
 the next launch shows everything again (to turn one off for good, use its
-flag in `config.ini`, e.g. `show_project_list=false`). To launch it
-automatically at login, see [docs/AUTOSTART.md](docs/AUTOSTART.md).
+flag in `config.ini`, e.g. `show_project_list=false`).
 
 When a border is drawn wrong (often on a particular monitor setup) and you
 don't have time to dig in, pick **Capture Diagnostic Snapshot** *before*
 hiding the borders. About half a second later it saves
-`bin\logs\snapshots\snapshot_<timestamp>\` and shows a balloon (click it to
+`<data>\logs\snapshots\snapshot_<timestamp>\` and shows a balloon (click it to
 open the folder). The folder holds a screenshot of the whole desktop in
 physical pixels (`screen.png`), a `report.txt` with every monitor's
 rect/work area/DPI scaling/display mode, the taskbars, this app's DPI
@@ -84,7 +88,7 @@ title doesn't match any recognized shape -- see [Getting the repo/branch
 label](#getting-the-repobranch-label-instead-of-just-the-folder-name)), the
 tray icon gets a small yellow "!" badge and its tooltip changes to say
 so. **Open Log Folder** jumps straight to the current session's log file
-under `bin\logs\` (set `verbose_logging=true` in `config.ini` for full
+under `<data>\logs\` (set `verbose_logging=true` in `config.ini` for full
 per-event tracing on top of that). Every launch starts a new file rather
 than overwriting the last one -- so closing the app (even by accident) never
 loses whatever was already logged -- named
@@ -95,13 +99,68 @@ files sharing the same `<session-start-timestamp>` prefix are all part of
 the same run, in `part` order. Files older than 14 days are deleted
 automatically on the next startup. The warning badge only ever reflects
 the current run -- restarting the app is what clears it (past runs' logs
-are still there under `bin\logs\` to look at, they just don't affect the
+are still there under `<data>\logs\` to look at, they just don't affect the
 badge).
+
+## Deployment
+
+VS Code Border follows the [App deployment standard
+v2.5](https://github.com/dgtvan/local-app-deployment-strategy). It is a
+**resident** app (standard 1.4): it has to be running to draw the borders and
+the hub, so it starts at sign-in.
+
+| What | Where |
+|---|---|
+| App folder (replaced on every install) | `%LOCALAPPDATA%\VanDang\VSCodeBorder\app\` |
+| Data folder (never touched by the scripts) | `%LOCALAPPDATA%\VanDang\VSCodeBorder\data\` |
+| Build output | `dist\` (gitignored) |
+| Start at sign-in | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, value `VSCodeBorder` |
+| Start Menu | `VS Code Border.lnk` |
+
+Both the Run value and the shortcut run
+`"<app folder>\vscode_border.exe" --data-dir "<data folder>"`. The app has no
+default data folder: started without `--data-dir` it shows an error popup and
+exits, so running the exe by hand is a deliberate act. A test run can point at
+a scratch folder (`dist\vscode_border.exe --data-dir <scratch folder>`)
+without touching the installed app's data. A second launch exits silently; the
+first one keeps running.
+
+Everything the app writes is in the data folder -- `config.ini`, the logs, the
+aliases, notes, favourites, hub order, recents, window-profile assignments and
+the Claude Code status files. The app creates all of it itself on every start,
+including seeding `config.ini` from the `config.default.ini` shipped in the app
+folder the first time. The scripts never write there, so an uninstall keeps it
+all and prints its path.
+
+`install.cmd` and `uninstall.cmd` ask the app to close rather than killing it.
+The app is **busy**, and refuses, while a **Restart All Windows** batch is in
+flight -- VS Code windows have been closed and not opened again yet, and ending
+the app there would leave them closed. Either wait for it to finish, or pass
+`-Force`.
+
+### Moving data from an older install
+
+Before the deployment standard, the app ran straight out of the repo's `bin\`
+folder and kept its data there. The install can't move that itself (the
+scripts never write in a data folder), so do it once, by hand, with the app
+closed: copy everything from `bin\` that isn't a build artefact -- `config.ini`,
+`favourites.ini`, `hub_items.ini`, `label_aliases.ini`, `notes.ini`,
+`note_popover.ini`, `note_templates.ini`, `project_list_hud_positions.ini`,
+`recents.ini`, `vscode_installs.ini`, `window_profiles.ini`,
+`window_title_state.ini`, `claude_hooks_installed.ini`, `logs\`,
+`claude_status\` and any icon folder of your own that `config.ini` points at
+(e.g. `account_icons\`; the `profile-icons\` sets ship with the build, so a
+`profile_<N>_icon` of `..\assets\profile-icons\...` becomes
+`profile-icons\...`) -- into
+`%LOCALAPPDATA%\VanDang\VSCodeBorder\data\`. Then run `deploy.cmd`. Skipping
+this just starts the app on a fresh data folder; the old `bin\` is left where
+it is either way, and `install.cmd` removes the old `VSCodeBorderApp`
+start-at-sign-in entry that pointed at it.
 
 ## Configuration
 
-Edit `bin\config.ini` (copied there from the template at the repo root on
-first build):
+Edit `config.ini` in the [data folder](#deployment) (seeded from
+`config.default.ini` in the app folder the first time the app starts):
 
 | Key | Meaning |
 |---|---|
@@ -130,7 +189,7 @@ first build):
 | `usage_meter_refresh_minutes` | How often to re-read Claude and enabled Codex usage, in minutes (1-60). Default `5`. |
 | `default_profile` | The account a VS Code window falls back to when nothing else identifies it (no launch of this app's, no live Claude IDE lock, and a folder VS Code associates with no configured account). Takes the same selector as the CLI's `--profile`: an account's `_key`, its `_name`, or `slot:<N>`. Empty (the default) leaves such a window on no account. Also writes that account's VS Code profile into VS Code's own `window.newWindowProfile`, so both sides decide that case the same way -- see [Folders VS Code pins to the wrong profile](#folders-vs-code-pins-to-the-wrong-profile). |
 | `profile_<N>_type` / `_profile_path` | Ten shared assistant account slots: `Claude`, `Codex`, or `None`. Empty type or path means no assistant. Paths are explicit absolute folders; no implicit default account. See [Assistant profiles](#assistant-profiles). |
-| `profile_<N>_name` / `_icon` / `_color` / `_ring_badge` | Shared names, image/base64 icons, ring background colors and badge visibility. |
+| `profile_<N>_name` / `_icon` / `_color` / `_ring_badge` | Shared names, image/base64 icons, ring background colors and badge visibility. A relative `_icon` path is looked for beside `config.ini` first, then in the [app folder](#deployment), where the `profile-icons\` sets that ship with the build live. |
 | `profile_<N>_usage_enabled` | Show this account's usage rings (`true`/`false`, empty defaults to `true`). `usage_meter_enabled` is the master switch. |
 
 After editing, use the tray icon's **Reload Config** to apply changes
@@ -732,7 +791,7 @@ Not counted: Claude Code's own live-update watchers and housekeeping tasks,
 teammates, and pending `ScheduleWakeup`s / `/loop`s, since nothing is
 running until one fires. A command left hung in the background keeps the
 indicator on Working until you stop it. The background tasks listed at each
-`Stop` are logged in `bin\logs\claude_hook_events.log`, each marked
+`Stop` are logged in `<data>\logs\claude_hook_events.log`, each marked
 `counted` or `ignored`.
 
 **Attention** can go stale on its own: there's no "permission granted, resuming" hook (unlike MCP
@@ -825,9 +884,9 @@ ai_indicator_border_color=auto ; "auto" (black/white by contrast) or a fixed hex
 
 Claude Code has no built-in way for another app to observe its state, so
 this works via Claude Code's **hooks**: `claude_status_hook.ps1` (repo
-root, copied to `bin\` on every build) runs on several of Claude Code's
+root, shipped in the app folder) runs on several of Claude Code's
 lifecycle events and writes a small status file per session under
-`bin\claude_status\`. This app manages the hook registrations in every
+`<data>\claude_status\`. This app manages the hook registrations in every
 [assistant profile](#assistant-profiles)'s `settings.json` (the default one is
 `%USERPROFILE%\.claude\settings.json`) for you -- automatically, on
 startup and every **Reload Config** -- adding them when
@@ -865,13 +924,13 @@ it runs in. Stale/abandoned status files are cleaned
 up automatically -- see "Known limitations" below for exactly how.
 
 Every [assistant profile](#assistant-profiles) gets the hooks, in its own
-`settings.json`, all running the one script in `bin\`, so every profile's
+`settings.json`, all running the one script in the app folder, so every profile's
 sessions report to the same `claude_status\` folder (each status file notes
 its profile's folder as `config_dir=`). Sessions match windows by folder
 alone, whatever profile they run as: VS Code keeps one window per folder.
 Turning the indicator off removes the hooks from every profile, and so does
 dropping a profile from `config.ini` (the settings files hooks were put in
-are listed in `bin\claude_hooks_installed.ini`). Hook entries this app wrote
+are listed in `<data>\claude_hooks_installed.ini`). Hook entries this app wrote
 from anywhere else -- an older install location, or a profile folder copied
 from another Windows account -- are recognised by their script name and
 replaced.
@@ -909,7 +968,7 @@ every hub sync (`src/codex_provider.*`).
 ### Assistant profiles
 
 A profile is one Claude or Codex account folder. Configure up to ten in
-`bin\config.ini`; both launch menus and usage rings follow slot order.
+`config.ini`; both launch menus and usage rings follow slot order.
 The **Start VS Code**, **Open in VS Code As**, and **Reopen As** menus
 show only configured accounts, using their profile names without added
 provider prefixes. Reopen As works for empty windows too. With no accounts
@@ -1078,7 +1137,7 @@ to be the last active one pins that folder to the work account, for good,
 without asking. (A window this app opens is immune: it passes
 `code --profile`, which wins over all four steps.)
 
-One key stops it, `default_profile` in `bin\config.ini`:
+One key stops it, `default_profile` in `config.ini`:
 
 ```ini
 default_profile=van1
@@ -1132,7 +1191,8 @@ The app warns if this setup is incomplete.
 
 ## The CLI: `vscb.exe`
 
-`bin\vscb.exe` lets another program drive the app: ask which assistant
+`vscb.exe`, in the [app folder](#deployment) next to `vscode_border.exe`, lets
+another program drive the app: ask which assistant
 accounts are configured and what each is for, then have a working directory
 opened as one of them.
 
@@ -1322,7 +1382,7 @@ to pick up worktrees created after the app started.
   that is tried next; failing that, any pid already recorded for the
   session is carried forward rather than dropped. Neither helps a *fresh*
   session that dies immediately, and whichever way the lookup ends it
-  records why in `bin\logs\claude_hook_events.log` (`pidLookup=[...]`).
+  records why in `<data>\logs\claude_hook_events.log` (`pidLookup=[...]`).
   If it does come up empty, that session's status is logged (`claude_provider: ... has no pid recorded`)
   and falls back to a much coarser, generous 24-hour staleness check
   instead (a status with no pid that hasn't been updated in over a day is
@@ -1427,15 +1487,19 @@ to pick up worktrees created after the app started.
 - `src/vscode_installs.*` -- remembers VS Code's install from its windows (`vscode_installs.ini`), so a new
   window can be opened once none is open, without configuration.
 - `src/tracking.*` -- tracked-window bookkeeping, WinEvent hooks, border sync, and feeding the HUD its entries.
+- `assets/profile-icons/` -- the account icon sets, shipped in the app folder as `profile-icons/` and named by
+  `profile_<N>_icon` with a relative path.
 - `src/resource.rc`, `assets/app.ico`, `assets/square-dashed.png` -- tray icon resource (`app.ico` is generated from the PNG; see [Credits](#credits)).
-- `config.ini` -- default config template (copied to `bin\` on first build).
-- `claude_status_hook.ps1` -- Claude Code hook script (copied to `bin\` on every build; see "Claude Code
+- `config.ini` -- default config template (shipped as `config.default.ini`, which the app copies into its data
+  folder the first time it starts).
+- `claude_status_hook.ps1` -- Claude Code hook script (shipped in the app folder; see "Claude Code
   status dots" above).
-- `build.ps1` -- build script.
-- `install-autostart.ps1` / `uninstall-autostart.ps1` -- autostart management, see [docs/AUTOSTART.md](docs/AUTOSTART.md).
+- `build.cmd` / `install.cmd` / `uninstall.cmd` / `deploy.cmd` and `scripts/*.ps1` -- the four deployment scripts
+  (see [Deployment](#deployment)).
+- `tests/run.ps1` -- the regression suite; no login or network needed.
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) -- design decisions and why.
 - [docs/PERFORMANCE.md](docs/PERFORMANCE.md) -- measured resource usage and optimizations.
-- [docs/INVESTIGATING-WARNINGS.md](docs/INVESTIGATING-WARNINGS.md) -- how to chase down a `[WARN]` line in `bin\logs\`.
+- [docs/INVESTIGATING-WARNINGS.md](docs/INVESTIGATING-WARNINGS.md) -- how to chase down a `[WARN]` line in the data folder's `logs\`.
 - [docs/USAGE-RINGS.md](docs/USAGE-RINGS.md) -- the Claude usage rings' design decisions, with the archived
   mockup [docs/usage-rings-mockup.html](docs/usage-rings-mockup.html).
 

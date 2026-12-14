@@ -7,7 +7,9 @@
 // EVENT_OBJECT_LOCATIONCHANGE) -- no polling loop needed for normal
 // tracking; a slow timer only exists as a safety net for missed events.
 //
-// Thickness / opacity / colors are read from config.ini next to the exe.
+// Thickness / opacity / colors are read from config.ini in the data folder
+// the app was started with (--data-dir; see the App deployment standard,
+// section 4.1, and README.md's "Deployment").
 // A tray icon is the only UI: right-click -> Close All Windows / Hide
 // Borders and Hub / Reload Config / Exit.
 //
@@ -48,6 +50,8 @@
 #include <vector>
 #include "resource.h"
 
+#include "file_util.h"
+
 #include "ai_provider.h"
 #include "assistant_profile.h"
 #include "claude_provider.h"
@@ -85,6 +89,10 @@ static const UINT WM_APP_CODEX_USAGE = WM_APP + 3;
 // request itself runs here, on the UI thread, because everything it calls
 // into is single-threaded (see cli_server.h).
 static const UINT WM_APP_CLI_REQUEST = WM_APP + 4;
+// Posted by the close-request thread when an install signals the Exit event
+// (standard section 4.4); answered on the UI thread, which is the only one
+// that knows whether the app is busy.
+static const UINT WM_APP_EXIT_REQUEST = WM_APP + 5;
 static const UINT ID_TRAY_RELOAD = 1;
 static const UINT ID_TRAY_OPEN_CONFIG = 2;
 static const UINT ID_TRAY_OPEN_LOG_FOLDER = 3;
@@ -291,6 +299,92 @@ static void CaptureSnapshotAndNotify() {
     Shell_NotifyIconW(NIM_MODIFY, &balloon);
 }
 
+// ---------------------------------------------------------------------------
+// Deployment contract (App deployment standard v2.4, sections 4.1-4.4)
+// ---------------------------------------------------------------------------
+
+static const wchar_t* kAppId = L"VSCodeBorder";
+static const wchar_t* kAppName = L"VS Code Border";
+
+static HANDLE g_exitRefusedEvent = nullptr;
+
+// Everything this app writes lives under --data-dir, and the app folder is
+// replaced on every install -- so the data folder and the subfolders written
+// to by something other than this process (the Claude hook script) are
+// created here, on every start, rather than by the install (section 3.6).
+// config.ini is seeded from the copy shipped in the app folder the first time
+// only; after that it is the user's file and is never touched again.
+static void InitializeDataFolder() {
+    const std::wstring data = GetDataDir();
+    CreateDirectoryW(data.c_str(), nullptr);
+    CreateDirectoryW((data + L"\\logs").c_str(), nullptr);
+    CreateDirectoryW((data + L"\\claude_status").c_str(), nullptr);
+
+    const std::wstring config = GetConfigPath();
+    if (GetFileAttributesW(config.c_str()) != INVALID_FILE_ATTRIBUTES) return;
+    const std::wstring shipped = GetExeDir() + L"\\config.default.ini";
+    if (!CopyFileW(shipped.c_str(), config.c_str(), TRUE)) {
+        // Not fatal: LoadConfig falls back to built-in defaults, and the app
+        // is more useful running on those than not running at all (4.2).
+        LogWarn(L"couldn't seed %ls from %ls (error %lu) -- starting on built-in defaults", config.c_str(),
+                shipped.c_str(), GetLastError());
+        return;
+    }
+    Log(L"seeded %ls from the shipped default", config.c_str());
+}
+
+// What a close request from an install is refused for (4.4): a Restart All
+// Windows batch that has closed VS Code windows and not opened them again
+// yet. Exiting now would leave them closed with nothing left to reopen them.
+static bool IsBusy() {
+    return IsReopeningVSCodeWindows();
+}
+
+// Waits on the Exit event for the life of the process, handing each signal to
+// the UI thread. A thread rather than a message-loop wait: the app spends its
+// time in GetMessageW, which can't also wait on a handle.
+static DWORD WINAPI ExitRequestThread(void* param) {
+    HWND hwnd = (HWND)param;
+    HANDLE exitEvent = CreateEventW(nullptr, FALSE, FALSE, (std::wstring(L"Local\\") + kAppId + L"-Exit").c_str());
+    if (!exitEvent) return 0;
+    for (;;) {
+        if (WaitForSingleObject(exitEvent, INFINITE) != WAIT_OBJECT_0) break;
+        if (!PostMessageW(hwnd, WM_APP_EXIT_REQUEST, 0, 0)) break;
+    }
+    CloseHandle(exitEvent);
+    return 0;
+}
+
+static void StartCloseRequestListener(HWND hwnd) {
+    g_exitRefusedEvent =
+        CreateEventW(nullptr, FALSE, FALSE, (std::wstring(L"Local\\") + kAppId + L"-ExitRefused").c_str());
+    if (!g_exitRefusedEvent) LogWarn(L"couldn't create the ExitRefused event (error %lu)", GetLastError());
+    HANDLE thread = CreateThread(nullptr, 0, ExitRequestThread, hwnd, 0, nullptr);
+    if (thread) {
+        CloseHandle(thread);
+    } else {
+        LogWarn(L"couldn't start the close-request thread (error %lu) -- an install will report no answer",
+                GetLastError());
+    }
+}
+
+// The --data-dir value, or an empty string when the argument is missing or
+// has no value after it.
+static std::wstring ParseDataDirArgument() {
+    int count = 0;
+    LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &count);
+    if (!argv) return std::wstring();
+    std::wstring value;
+    for (int i = 1; i + 1 < count; i++) {
+        if (_wcsicmp(argv[i], L"--data-dir") == 0) {
+            value = argv[i + 1];
+            break;
+        }
+    }
+    LocalFree(argv);
+    return value;
+}
+
 static void CleanupAndQuit(HWND hwnd) {
     CliServerStop();
     CloseNoteTemplateEditor();
@@ -302,6 +396,11 @@ static void CleanupAndQuit(HWND hwnd) {
     if (g_hookShow) UnhookWinEvent(g_hookShow);
     if (g_hookNameChange) UnhookWinEvent(g_hookNameChange);
     if (g_hookForeground) UnhookWinEvent(g_hookForeground);
+
+    if (g_exitRefusedEvent) {
+        CloseHandle(g_exitRefusedEvent);
+        g_exitRefusedEvent = nullptr;
+    }
 
     FlushLogBuffer();
     RemoveTrayIcon();
@@ -329,6 +428,15 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             ProcessClaudeUsageResults();
             RefreshProjectListHud();
             UpdateTrayIconWarningState();
+            return 0;
+        case WM_APP_EXIT_REQUEST:
+            if (IsBusy()) {
+                Log(L"close request refused: VS Code windows are being restarted");
+                if (g_exitRefusedEvent) SetEvent(g_exitRefusedEvent);
+            } else {
+                Log(L"close request accepted, exiting");
+                CleanupAndQuit(hwnd);
+            }
             return 0;
         case WM_APP_CLI_REQUEST:
             CliServerHandleRequest(lParam);
@@ -424,11 +532,28 @@ static void ResetToDefaultEnvironment() {
 }
 
 int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR, int) {
-    HANDLE mutex = CreateMutexW(nullptr, TRUE, L"Local\\VSCodeBorderApp_SingleInstance");
+    // Before anything else, and before anything is written or shown: a
+    // resident app's second launch exits silently (standard section 4.3).
+    // Nothing is logged here either -- the log lives in the data folder, and
+    // this process must leave it alone.
+    HANDLE mutex = CreateMutexW(nullptr, TRUE, (std::wstring(L"Local\\") + kAppId + L"-SingleInstance").c_str());
     if (GetLastError() == ERROR_ALREADY_EXISTS) {
-        Log(L"another instance already running, exiting");
+        if (mutex) CloseHandle(mutex);
         return 0;
     }
+
+    // Then the data folder (4.1). There is no default: without it the app
+    // can't know where its settings and logs belong, so it says so and ends.
+    std::wstring dataDir = ParseDataDirArgument();
+    if (dataDir.empty()) {
+        std::wstring message = std::wstring(kAppName) +
+                               L" was started without --data-dir.\n\nStart it from the Start Menu shortcut.";
+        MessageBoxW(nullptr, message.c_str(), kAppName, MB_OK | MB_ICONERROR | MB_TOPMOST | MB_SETFOREGROUND);
+        if (mutex) CloseHandle(mutex);
+        return 1;
+    }
+    SetDataDir(dataDir);
+    InitializeDataFolder();
 
     ResetToDefaultEnvironment();
     g_hInstance = hInstance;
@@ -465,6 +590,9 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR, int) {
     SyncCodexUsageMonitor(hwnd, WM_APP_CODEX_USAGE);
 
     Log(L"=== startup ===");
+    Log(L"app folder: %ls", GetExeDir().c_str());
+    Log(L"data folder: %ls", GetDataDir().c_str());
+    StartCloseRequestListener(hwnd);
     CliServerStart(hwnd, WM_APP_CLI_REQUEST);
     AddTrayIcon(hwnd);
     RescanAllWindows();

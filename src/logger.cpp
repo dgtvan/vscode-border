@@ -87,7 +87,7 @@ static void OpenNewLogFile() {
     GetLocalTime(&st);
 
     if (g_logDir.empty()) {
-        g_logDir = GetExeDir() + L"\\logs";
+        g_logDir = GetDataDir() + L"\\logs";
         CreateDirectoryW(g_logDir.c_str(), nullptr);
     }
 

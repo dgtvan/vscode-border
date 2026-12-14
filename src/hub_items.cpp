@@ -19,7 +19,7 @@ struct HubItem {
 };
 
 std::wstring GetHubItemsFilePath() {
-    return GetExeDir() + L"\\hub_items.ini";
+    return GetDataDir() + L"\\hub_items.ini";
 }
 
 std::wstring ToLowerCopy(const std::wstring& s) {

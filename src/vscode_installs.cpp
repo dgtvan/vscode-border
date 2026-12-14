@@ -11,7 +11,7 @@ std::wstring g_install;
 bool g_loaded = false;
 
 std::wstring StorePath() {
-    return GetExeDir() + L"\\vscode_installs.ini";
+    return GetDataDir() + L"\\vscode_installs.ini";
 }
 
 // The file's lines are `account=path`, escaped (text_util.h): the Windows

@@ -9,6 +9,19 @@ std::wstring GetExeDir() {
     return (slash == std::wstring::npos) ? L"." : s.substr(0, slash);
 }
 
+namespace {
+std::wstring g_dataDir;
+}
+
+void SetDataDir(const std::wstring& dir) {
+    g_dataDir = dir;
+    while (!g_dataDir.empty() && (g_dataDir.back() == L'\\' || g_dataDir.back() == L'/')) g_dataDir.pop_back();
+}
+
+std::wstring GetDataDir() {
+    return g_dataDir.empty() ? GetExeDir() : g_dataDir;
+}
+
 std::string ReadFileBytes(const std::wstring& path) {
     HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
                             OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
